@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>INVA | ספירת מלאי</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:760px;padding:20px;background:#f3f6f8;color:#152740;font:16px Arial,sans-serif}
+header,nav,.line{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{padding:12px 0 26px}b[lang]{font:bold 26px Arial;letter-spacing:2px}b[lang]:before{content:"";display:inline-block;width:30px;height:22px;background:repeating-linear-gradient(90deg,#087969 0 3px,transparent 3px 5px,#087969 5px 6px,transparent 6px 9px);margin-right:8px}
+section,dialog{padding:22px;border:1px solid #dee6ef;border-radius:20px;background:white;color:inherit}
+section{margin-bottom:16px}h1,h2{margin:0 0 14px}h1{font-size:28px}p,small{line-height:1.55;color:#536782}button,label,input,select{font:inherit;border-radius:12px;padding:13px;border:1px solid #ccd7df;background:white;color:inherit}
+button,label{font-weight:bold;cursor:pointer}button:hover,label:hover{border-color:#07917b}
+.primary{background:#007968;border-color:transparent;color:white}button:disabled{opacity:.5;cursor:default}
+input{width:100%;min-width:0}nav>*{flex:1}#welcome{text-align:center;padding:60px 16px}#welcome p{margin:16px 0 36px}
+#summary{background:#142b47;color:white;border:none}#summary small{color:#c7d8e8}progress{width:100%;height:12px;accent-color:#46debb;margin:18px 0}
+#items button{display:block;text-align:right;width:100%;border:0;border-bottom:1px solid #e9eef4;border-radius:0;padding:16px 0}#items button:hover{background:#f3faf9}
+small{display:block;font-size:14px;font-weight:400}strong{color:#007968;white-space:nowrap}
+dialog{width:min(92%,430px)}dialog::backdrop{background:#102844aa}#qty{font-size:30px;text-align:center;margin:15px 0}
+video{width:100%;display:block}figure{position:relative;margin:16px 0;background:#142b47;border-radius:16px;overflow:hidden}
+figure:after{content:"";position:absolute;inset:25% 8%;border:2px solid white;border-radius:14px}
+figure:before{content:"";position:absolute;left:10%;right:10%;height:2px;background:#41ffca;box-shadow:0 0 8px #41ffca;animation:scan 1.6s infinite alternate}
+@keyframes scan{from{top:29%}to{top:71%}}
+#alert{color:#a84216}#remove{margin-top:12px;color:#96342b}#filter{max-width:40%}
+</style>
+<header><span>ספירת מלאי</span><b lang="en" dir="ltr">INVA</b></header>
+<section id="welcome"><h1>מתחילים ספירה</h1><p>בחרו את רשימת המוצרים המקורית מקומאקס.<br>הנתונים נשמרים בדפדפן במכשיר הזה.</p>
+<label class="primary" for="file">בחירת קובץ XLS</label></section>
+<input hidden type="file" id="file" accept=".xls">
+<main hidden id="main">
+<section id="summary"><div class="line"><h1 id="total"></h1><button id="download">ייצוא לאקסל</button></div>
+<small id="status"></small><progress id="bar"></progress>
+<nav><button class="primary" id="scan">▥ &nbsp; סריקת ברקוד</button><label for="file" style="color:#142b47;flex:none">החלפת קובץ</label></nav></section>
+<section><div class="line"><input type="search" id="search" placeholder="ברקוד, מספר פריט או שם" aria-label="חיפוש מוצר">
+<select id="filter" aria-label="סינון"><option value="">הכול</option><option value="done">נספרו</option><option value="todo">טרם נספרו</option><option value="missing">ללא ברקוד</option></select></div>
+<div id="items"></div><button id="more">הצגת מוצרים נוספים</button></section>
+<small>הספירה מקומית במכשיר זה. לחידוש הספירה יש לבחור שוב את אותו הקובץ באותו דפדפן.</small>
+</main>
+<p role="alert" id="alert"></p>
+<dialog id="edit"><form id="form"><h2 id="title"></h2><small id="details"></small>
+<p id="previous"></p>כמות כוללת במלאי
+<input id="qty" aria-label="כמות כוללת" inputmode="decimal" required autocomplete="off">
+<nav><button class="primary">שמירה</button><button type="button" onclick="this.closest('dialog').close()">ביטול</button></nav>
+<button id="remove" type="button">ביטול ספירה לפריט</button></form></dialog>
+<dialog id="camera"><h2>כוונו את הברקוד למסגרת</h2><figure><video playsinline muted autoplay></video></figure><button onclick="this.closest('dialog').close()">סגירה</button></dialog>
+<dialog id="output"><h2>ייצוא ספירה לבדיקה</h2><p id="info"></p>
+<p>העמודה הרביעית היא ״כמות״. יש לוודא התאמה למסך הייבוא בקומאקס לפני העלאה.</p>
+<select id="scope" style="width:100%"><option value="some">רק פריטים שנספרו</option><option value="all">כל הרשימה</option></select><p id="note"></p>
+<nav><button id="save" class="primary">הורדת XLS</button><button onclick="this.closest('dialog').close()">ביטול</button></nav></dialog>
+<script>const decoder = new TextDecoder('windows-1255')
+const charset = new Map()
+for (let i=0; i<256; i++) charset.set(decoder.decode(Uint8Array.of(i)),i)
+function encode(text) {
+  return Uint8Array.from(text, ch => {
+    if (!charset.has(ch) || ch==='�') throw Error('תו לא נתמך בקובץ')
+    return charset.get(ch)
+  })
+}
+
+function readCatalog(bytes) {
+  const source=decoder.decode(bytes)
+  if (!/charset=windows-1255/i.test(source) || /�|<(?:script|iframe|object|embed|link|img)\b|\son\w+\s*=/i.test(source))
+    throw Error('יש לבחור קובץ XLS מקורי מהמערכת בפורמט הדוגמה')
+  const rows=[...source.matchAll(/<tr>([\s\S]*?)<\/tr>/gi)]
+  const keys=new Set()
+  const products=[]
+  let withQuantity=false
+  for (const [i,row] of rows.entries()) {
+    const cells=[...row[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)]
+    const values=cells.map(c=>c[1].trim())
+    if (!i) {
+      withQuantity=values.join('|')==='פריט|שם פריט|ברקוד|כמות'
+      if (!withQuantity && values.join('|')!=='פריט|שם פריט|ברקוד')
+        throw Error('כותרות הקובץ אינן מתאימות לרשימת המוצרים')
+      continue
+    }
+    const [id,name,barcode,original]=values
+    if (cells.length!==(withQuantity?4:3) || !id || keys.has(id))
+      throw Error('שורה לא תקינה או מספר פריט כפול בשורה '+(i+1))
+    keys.add(id)
+    products.push({id,name,barcode,original})
+  }
+  if (!products.length || rows.length!==(source.match(/<tr\b/gi)||[]).length) throw Error('רשימה ריקה או לא תקינה')
+  return {source,products,withQuantity}
+}
+
+function checkQty(q) {
+  if (typeof q!=='string' || !/^\d{1,12}(?:\.\d{1,4})?$/.test(q))
+    throw Error('יש להזין כמות חיובית או אפס, עד ארבע ספרות אחרי הנקודה')
+  return q
+}
+
+function exportCounts({source,products,withQuantity},counts,all=false) {
+  if (!counts.size) throw Error('טרם נשמרו כמויות')
+  let i=-1, written=0
+  const result=source.replace(/<tr>[\s\S]*?<\/tr>(?:[\r\n]*)/gi,row=>{
+    i++
+    if (!i) return withQuantity ? row : row.replace(/<\/tr>/i,'<td width=100 align=right bgcolor=Yellow>כמות</td></tr>')
+    const {id}=products[i-1]
+    const counted=counts.has(id)
+    if (!counted && !all) return ''
+    const qty=counted?checkQty(counts.get(id)):''
+    if (counted) written++
+    if (withQuantity) {
+      if (!counted) return row
+      const pos=row.toLowerCase().lastIndexOf('<td')
+      return row.slice(0,pos)+row.slice(pos).replace(/>[\s\S]*?<\/td>/i,'> '+qty+'</td>')
+    }
+    return row.replace(/<\/tr>/i," <td align=right class='NumberStyle4'> "+qty+"</td></tr>")
+  })
+  if (written!==counts.size) throw Error('נמצאו ספירות שלא שייכות לקובץ')
+  const bytes=encode(result)
+  const output=readCatalog(bytes).products
+  const expected=all?products:products.filter(p=>counts.has(p.id))
+  if (output.length!==expected.length || output.some(({id,name,barcode,original},j)=>{
+    const p=expected[j]
+    return id!==p.id || name!==p.name || barcode!==p.barcode || original!==(counts.get(id)??p.original??'')
+  })) throw Error('בדיקת הקובץ נכשלה')
+  return bytes
+}
+
+if (typeof module!=='undefined') module.exports={readCatalog,exportCounts,encode}
+</script>
+<script>const $=id=>document.getElementById(id)
+let catalog, counts, key, selected, limit=50, stream
+$('file').onchange=async e=>{
+  const file=e.target.files[0]
+  if(!file)return
+  e.target.value=''
+  try {
+    const bytes=await file.arrayBuffer()
+    const data=readCatalog(bytes)
+    const hash=await crypto.subtle.digest('SHA-256',bytes)
+    const storageKey='inva:'+Array.from(new Uint8Array(hash)).join('-')
+    const saved=new Map(JSON.parse(localStorage.getItem(storageKey)||'[]'))
+    catalog=data
+    counts=saved
+    key=storageKey
+    $('main').hidden=false
+    $('welcome').hidden=true
+    $('alert').textContent=''
+    $('search').value=$('filter').value=''
+    render()
+  }catch(err){alert(err.message)}
+}
+function details(p){return 'פריט '+p.id+'  ·  '+(p.barcode?'ברקוד '+p.barcode:'ללא ברקוד')}
+function render(){
+  const n=catalog.products.length
+  $('total').textContent=counts.size.toLocaleString('he-IL')+' מתוך '+n.toLocaleString('he-IL')
+  $('status').textContent='נותרו '+(n-counts.size)+' פריטים לספירה'
+  $('bar').max=n
+  $('bar').value=counts.size
+  $('download').disabled=!counts.size
+  const q=$('search').value.trim().toLowerCase(), f=$('filter').value
+  const matches=catalog.products.filter(p=>{
+    if(f==='missing' && p.barcode || f==='done'&&!counts.has(p.id)||f==='todo'&&counts.has(p.id))return false
+    return [p.barcode,p.id,p.name].some(x=>x.toLowerCase().includes(q))
+  })
+  const root=$('items')
+  root.textContent=matches.length?'':'לא נמצאו מוצרים'
+  for(const p of matches.slice(0,limit)){
+    const button=document.createElement('button'), line=document.createElement('div'), qty=document.createElement('strong'), detail=document.createElement('small')
+    line.className='line'
+    line.textContent=p.name
+    qty.textContent=counts.has(p.id)?counts.get(p.id)+' ✓':'＋'
+    detail.textContent=details(p)
+    line.append(qty)
+    button.append(line,detail)
+    button.onclick=()=>edit(p)
+    root.append(button)
+  }
+  $('more').hidden=matches.length<=limit
+}
+$('more').onclick=()=>{limit+=50;render()}
+$('search').oninput=$('filter').onchange=()=>{limit=50;render()}
+function lookup(code){
+  if(!code)return
+  $('filter').value=''
+  $('search').value=code
+  render()
+  const found=catalog.products.filter(p=>p.barcode===code)
+  if(found.length===1)edit(found[0])
+  else alert(found.length?'הברקוד משויך לכמה מוצרים. בחרו את הפריט מהרשימה.':'אין התאמה מדויקת לברקוד. בדקו את מספר הפריט.')
+}
+$('search').onkeydown=e=>{if(e.key==='Enter')lookup(e.target.value.trim())}
+function edit(p){
+  selected=p
+  $('title').textContent=p.name
+  $('details').textContent=details(p)
+  $('previous').textContent=counts.has(p.id)?'נספרו '+counts.get(p.id)+'. שמירה תחליף את הכמות הקודמת.':''
+  $('remove').hidden=!counts.has(p.id)
+  $('qty').value=counts.get(p.id)??''
+  $('edit').showModal()
+  $('qty').focus()
+  $('qty').select()
+}
+function commit(remove){
+  try{
+    if(localStorage.getItem(key)!==null && localStorage.getItem(key)!==JSON.stringify([...counts]))
+      throw Error('הספירה השתנתה בחלון אחר. יש לטעון מחדש את הקובץ.')
+    const next=new Map(counts)
+    if(remove)next.delete(selected.id)
+    else next.set(selected.id,checkQty($('qty').value.trim().replace(',','.')))
+    localStorage.setItem(key,JSON.stringify([...next]))
+    counts=next
+    $('edit').close()
+    $('search').value=''
+    render()
+  }catch(err){alert(err.message)}
+}
+$('form').onsubmit=e=>{e.preventDefault();commit(false)}
+$('remove').onclick=()=>commit(true)
+$('download').onclick=()=>{
+  $('info').textContent='נספרו '+counts.size+' פריטים, מתוכם '+[...counts.values()].filter(x=>Number(x)===0).length+' בכמות אפס.'
+  $('scope').value='some'
+  $('scope').onchange()
+  $('output').showModal()
+}
+$('scope').onchange=()=>{
+  $('note').textContent=$('scope').value==='some'?'פריטים שלא נספרו יושמטו מהקובץ.':catalog.withQuantity?'פריטים שלא נספרו ישמרו על הכמות המקורית.':'הכמות תישאר ריקה לפריטים שלא נספרו. יש לבדוק כיצד קומאקס מטפלת בתאים ריקים.'
+}
+$('save').onclick=()=>{
+  try{
+    const bytes=exportCounts(catalog,counts,$('scope').value==='all')
+    const a=document.createElement('a')
+    a.href=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.ms-excel'}))
+    a.download='INVA-count-'+Date.now()+'.xls'
+    a.click()
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+    $('output').close()
+  }catch(err){alert(err.message)}
+}
+$('camera').onclose=()=>{stream?.getTracks().forEach(t=>t.stop());stream=null}
+$('scan').onclick=async()=>{
+  if(!window.BarcodeDetector || !navigator.mediaDevices){
+    alert('הדפדפן אינו תומך בסריקת מצלמה. אפשר לחפש ידנית או לחבר סורק חיצוני.')
+    $('search').focus()
+    return
+  }
+  const video=document.querySelector('video')
+  try{
+    const detector=new BarcodeDetector()
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}}})
+    video.srcObject=stream
+    $('camera').showModal()
+    await video.play()
+    const active=stream
+    while($('camera').open && active===stream){
+      const results=await detector.detect(video)
+      if(!$('camera').open || active!==stream)return
+      if(results.length===1){
+        $('camera').close()
+        lookup(results[0].rawValue)
+        return
+      }
+      await new Promise(resolve=>setTimeout(resolve,120))
+    }
+  }catch{
+    $('camera').close()
+    alert('לא ניתן לסרוק. בדקו הרשאות מצלמה או חפשו ידנית.')
+  }
+}
+</script>
+</html>

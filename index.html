@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>INVA | ספירת מלאי</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:760px;padding:20px;background:#f3f6f8;color:#152740;font:16px Arial,sans-serif}
+header,nav,.line{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{padding:12px 0 26px}b[lang]{font:bold 26px Arial;letter-spacing:2px}b[lang]:before{content:"";display:inline-block;width:30px;height:22px;background:repeating-linear-gradient(90deg,#087969 0 3px,transparent 3px 5px,#087969 5px 6px,transparent 6px 9px);margin-right:8px}
+section,dialog{padding:22px;border:1px solid #dee6ef;border-radius:20px;background:white;color:inherit}
+section{margin-bottom:16px}h1,h2{margin:0 0 14px}h1{font-size:28px}p,small{line-height:1.55;color:#536782}button,label,input,select{font:inherit;border-radius:12px;padding:13px;border:1px solid #ccd7df;background:white;color:inherit}
+button,label{font-weight:bold;cursor:pointer}button:hover,label:hover{border-color:#07917b}
+.primary{background:#007968;border-color:transparent;color:white}button:disabled{opacity:.5;cursor:default}
+input{width:100%;min-width:0}nav>*{flex:1}#welcome{text-align:center;padding:60px 16px}#welcome p{margin:16px 0 36px}
+#summary{background:#142b47;color:white;border:none}#summary small{color:#c7d8e8}progress{width:100%;height:12px;accent-color:#46debb;margin:18px 0}
+#items button{display:block;text-align:right;width:100%;border:0;border-bottom:1px solid #e9eef4;border-radius:0;padding:16px 0}#items button:hover{background:#f3faf9}
+small{display:block;font-size:14px;font-weight:400}strong{color:#007968;white-space:nowrap}
+dialog{width:min(92%,430px)}dialog::backdrop{background:#102844aa}#qty{font-size:30px;text-align:center;margin:15px 0}
+video{width:100%;display:block}figure{position:relative;margin:16px 0;background:#142b47;border-radius:16px;overflow:hidden}
+figure:after{content:"";position:absolute;inset:25% 8%;border:2px solid white;border-radius:14px}
+figure:before{content:"";position:absolute;left:10%;right:10%;height:2px;background:#41ffca;box-shadow:0 0 8px #41ffca;animation:scan 1.6s infinite alternate}
+@keyframes scan{from{top:29%}to{top:71%}}
+#alert{color:#a84216}#remove{margin-top:12px;color:#96342b}#filter{max-width:40%}
+</style>
+<header><span>ספירת מלאי</span><b lang="en" dir="ltr">INVA</b></header>
+<section id="welcome"><h1>מתחילים ספירה</h1><p>בחרו את רשימת המוצרים המקורית מקומאקס.<br>הנתונים נשמרים בדפדפן במכשיר הזה.</p>
+<label class="primary" for="file">בחירת קובץ XLS</label></section>
+<input hidden type="file" id="file" accept=".xls">
+<main hidden id="main">
+<section id="summary"><div class="line"><h1 id="total"></h1><button id="download">ייצוא לאקסל</button></div>
+<small id="status"></small><progress id="bar"></progress>
+<nav><button class="primary" id="scan">▥ &nbsp; סריקת ברקוד</button><label for="file" style="color:#142b47;flex:none">החלפת קובץ</label></nav></section>
+<section><div class="line"><input type="search" id="search" placeholder="ברקוד, מספר פריט או שם" aria-label="חיפוש מוצר">
+<select id="filter" aria-label="סינון"><option value="">הכול</option><option value="done">נספרו</option><option value="todo">טרם נספרו</option><option value="missing">ללא ברקוד</option></select></div>
+<div id="items"></div><button id="more">הצגת מוצרים נוספים</button></section>
+<small>הספירה מקומית במכשיר זה. לחידוש הספירה יש לבחור שוב את אותו הקובץ באותו דפדפן.</small>
+</main>
+<p role="alert" id="alert"></p>
+<dialog id="edit"><form id="form"><h2 id="title"></h2><small id="details"></small>
+<p id="previous"></p>כמות כוללת במלאי
+<input id="qty" aria-label="כמות כוללת" inputmode="decimal" required autocomplete="off">
+<nav><button class="primary">שמירה</button><button type="button" onclick="this.closest('dialog').close()">ביטול</button></nav>
+<button id="remove" type="button">ביטול ספירה לפריט</button></form></dialog>
+<dialog id="camera"><h2>כוונו את הברקוד למסגרת</h2><figure><video playsinline muted autoplay></video></figure><button onclick="this.closest('dialog').close()">סגירה</button></dialog>
+<dialog id="output"><h2>ייצוא ספירה לבדיקה</h2><p id="info"></p>
+<p>העמודה הרביעית היא ״כמות״. יש לוודא התאמה למסך הייבוא בקומאקס לפני העלאה.</p>
+<select id="scope" style="width:100%"><option value="some">רק פריטים שנספרו</option><option value="all">כל הרשימה</option></select><p id="note"></p>
+<nav><button id="save" class="primary">הורדת XLS</button><button onclick="this.closest('dialog').close()">ביטול</button></nav></dialog>
+<script src="inventory.js"></script>
+<script src="app.js"></script>
+</html>

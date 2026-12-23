@@ -1,0 +1,9 @@
+node_modules/
+.next/
+*.xls
+*.xlsx
+*.log
+.env*
+test-results/
+
+public/zxing_reader.wasm
