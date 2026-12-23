@@ -70,7 +70,7 @@ export async function POST(request){
       const res=json({});res.cookies.delete(cookie);return res
     }
     const worker=session(request)
-    if(!worker)return json({error:'יש להיכנס עם קוד צוות'},401)
+    if(!worker)return json({error:'יש להיכנס עם קוד צוות',numericPin:/^[0-9]{4}$/.test(code)},401)
     const db=createClient(process.env.NEXT_PUBLIC_SUPABASE_URL,process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,options)
     if(action==='catalog'){
       const products=await read(db,'inva_products','id,name,barcode')

@@ -4,7 +4,7 @@ export async function team(action,fields={}){
   const res=await fetch('/api/team',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...fields}),signal:AbortSignal.timeout(30000)})
   if(res.ok&&action==='export')return res.blob()
   const result=await res.json()
-  if(!res.ok)throw Object.assign(Error(result.error||'הפעולה נכשלה'),{status:res.status})
+  if(!res.ok)throw Object.assign(Error(result.error||'הפעולה נכשלה'),{status:res.status,numericPin:result.numericPin})
   return result
 }
 export function follow(onRows,status,expired){

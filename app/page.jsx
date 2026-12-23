@@ -21,6 +21,7 @@ const number=n=>n.toLocaleString('he-IL')
 export default function Home(){
   const [data,setData]=useState(null),[counts,update]=useState(new Map()),[busy,wait]=useState(false)
   const [last,setLast]=useState(null)
+  const [numericPin,setNumericPin]=useState(false)
   const [worker,identify]=useState(''),[syncState,status]=useState('מתחבר…')
   const versions=useRef(new Map()),saving=useRef(false)
   function merge(rows){
@@ -43,7 +44,10 @@ export default function Home(){
       versions.current.clear();merge(rows)
       identify(result.worker);setData({...result,columns:8,withQuantity:false});close();reset()
     }catch(e){
-      if(e.status===401)show('login')
+      if(e.status===401){
+        if(e.numericPin!==undefined)setNumericPin(e.numericPin)
+        show('login')
+      }
       if(fields||e.status!==401)tell(e.message)
     }finally{wait(false)}
   }
@@ -186,7 +190,9 @@ export default function Home(){
       {mode==='login'?<form className="login" onSubmit={connect}>
         <h2>כניסה לספירה</h2>
         <label>שם העובד<input name="worker" autoFocus required maxLength={60} autoComplete="name"/></label>
-        <label>קוד צוות<input name="pin" type="password" dir="ltr" required autoComplete="current-password"/></label>
+        <label>קוד צוות<input name="pin" type="password" dir="ltr" required autoComplete="current-password"
+          inputMode={numericPin?'numeric':'text'} maxLength={numericPin?4:undefined}
+          pattern={numericPin?'[0-9]{4}':undefined} placeholder={numericPin?'4 ספרות':undefined}/></label>
         {msg&&<p role="alert">{msg}</p>}
         <button disabled={busy} className="cta">{busy?'מתחבר…':'כניסה'}</button>
       </form>:mode==='edit'?<>
