@@ -81,3 +81,5 @@ dialog:has(.scanner){margin:0;max-width:none;max-height:none;height:100dvh;backg
 .result,.headers{display:flex;align-items:center;justify-content:center;gap:9px;margin:0 0 16px}
 .result strong{font-size:20px;color:#00704f}
 .headers input{width:19px;height:19px;accent-color:#222}
+.assign{width:100%;min-height:50px;margin:4px 0 12px;background:#fff2e9;border:1px solid #f8ae8a;color:#913413}
+.codePreview bdi{display:block;font-size:23px;font-weight:700;letter-spacing:1px}

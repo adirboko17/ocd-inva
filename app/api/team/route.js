@@ -70,6 +70,21 @@ export async function POST(request){
     const user=session(request)
     if(!user)return json({error:'יש להיכנס עם קוד צוות',numericPin:/^[0-9]{4}$/.test(code)},401)
     const {worker,manager=false}=user
+    if(action==='assignBarcode'){
+      if(manager!==true)return json({error:'רק מנהל יכול לשייך ברקוד'},403)
+      const {barcode}=body
+      if(typeof id!=='string'||typeof barcode!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(barcode))
+        return json({error:'הקוד אינו ברקוד מוצר תקין. נסו לסרוק שוב.'},400)
+      const privileged=createClient(process.env.NEXT_PUBLIC_SUPABASE_URL,process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,{
+        ...options,global:{...options.global,headers:{...options.global.headers,'x-inva-barcode':sign('authorize-barcode')}}
+      })
+      const {data,error}=await privileged.from('inva_products')
+        .update({barcode,barcode_assigned_by:worker}).eq('id',id).select('id,barcode').maybeSingle()
+      if(error?.code==='23505')return json({error:'הברקוד כבר משויך למוצר אחר. נסו לסרוק שוב.'},409)
+      if(error)throw error
+      if(!data)return json({error:'למוצר כבר שויך ברקוד. חזרו לכרטיס המוצר.'},409)
+      return json(data)
+    }
     if(action==='catalog'){
       const products=await read(db,'inva_products','id,name,barcode')
       return json({worker,manager,products})

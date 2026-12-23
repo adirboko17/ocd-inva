@@ -72,7 +72,7 @@ export default function Scanner({onRead,close,manual}){
   return <div className="scanner">
     <video ref={video} muted playsInline autoPlay/>
     <div className="frame"><i/><i/><i/><i/><div/></div>
-    <header><button aria-label="סגירה" onClick={close}><X/></button>סריקת מוצר
+    <header><button aria-label="סגירה" onClick={close}><X/></button>{manual?'סריקת מוצר':'סריקת ברקוד חדש'}
     {torch!==null&&!error?<button aria-label="פנס" aria-pressed={torch} onClick={async()=>{
       try{await track.current.applyConstraints({advanced:[{torch:!torch}]});light(!torch)}catch{hint('הפנס אינו זמין')}
     }}><Flashlight/></button>:<span/>}</header>
@@ -80,6 +80,6 @@ export default function Scanner({onRead,close,manual}){
     <footer><p role="status">{tip||(!error&&'מקמו ברקוד או קוד QR בתוך המסגרת')}</p>
     <input hidden ref={photo} type="file" accept="image/*" onChange={fromPhoto}/>
     <button onClick={()=>photo.current.click()}><ImagePlus/>סריקת ברקוד מתמונה</button>
-    <button onClick={manual}><Keyboard/>חיפוש ידני</button></footer>
+    {manual&&<button onClick={manual}><Keyboard/>חיפוש ידני</button>}</footer>
   </div>
 }

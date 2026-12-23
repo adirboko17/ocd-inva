@@ -58,7 +58,18 @@ export default function Home(){
   const versions=useRef(new Map()),saving=useRef(false)
   const generation=useRef(null)
   const [review,setReview]=useState(null)
-  function merge({rows,generation:round}){
+  const [barcodeDraft,draft]=useState('')
+  function applyBarcodes(barcodes){
+    if(!barcodes||!Object.keys(barcodes).length)return
+    setData(current=>{
+      if(!current)return current
+      const needs=p=>!p.barcode&&Object.hasOwn(barcodes,p.id)
+      if(!current.products.some(needs))return current
+      return {...current,products:current.products.map(p=>needs(p)?{...p,barcode:barcodes[p.id]}:p)}
+    })
+  }
+  function merge({rows,generation:round,barcodes}){
+    applyBarcodes(barcodes)
     if(generation.current!==null&&round<generation.current)return
     if(round!==generation.current){
       if(generation.current!==null){
@@ -103,8 +114,8 @@ export default function Home(){
       if(fields)await team('login',fields)
       const result=await team('catalog')
       const rows=await team('counts')
-      generation.current=null;versions.current.clear();merge(rows)
-      identify(result.worker);setData({...result,columns:8,withQuantity:false});close();reset()
+      identify(result.worker);setData({...result,columns:8,withQuantity:false})
+      generation.current=null;versions.current.clear();merge(rows);close();reset()
     }catch(e){
       if(e.status===401){
         if(e.numericPin!==undefined)setNumericPin(e.numericPin)
@@ -120,6 +131,30 @@ export default function Home(){
   const [mode,show]=useState(''),[item,pick]=useState(null),[qty,set]=useState(''),[msg,tell]=useState('')
   const [all,scope]=useState(false),file=useRef(),input=useRef(),camera=useRef(false)
   const products=data?.products||[]
+  const itemCode=item?.barcode||products.find(p=>p.id===item?.id)?.barcode
+  const assigning=mode==='barcodeScan'||mode==='barcodeConfirm'
+  const duplicate=assigning&&barcodeDraft?products.find(p=>p.barcode===barcodeDraft&&p.id!==item.id):null
+  function returnToItem(){
+    if(busy)return
+    draft('');tell('');show('edit')
+  }
+  function scanBarcode(){
+    draft('');tell('');show('barcodeScan')
+  }
+  async function assignBarcode(){
+    if(saving.current||itemCode||duplicate||!data.manager)return
+    saving.current=true;wait(true)
+    try{
+      const result=await team('assignBarcode',{id:item.id,barcode:barcodeDraft})
+      applyBarcodes({[result.id]:result.barcode})
+      if(generation.current!==item.generation)return
+      draft('');tell('');show('edit')
+    }catch(e){
+      if(e.status===401){leave();show('login');return}
+      tell(e.message)
+      if(e.status===409)await team('counts').then(merge).catch(()=>{})
+    }finally{saving.current=false;wait(false)}
+  }
   const [headers,includeHeaders]=useState(true)
   const [operation,selectOperation]=useState('add')
   const qtyInput=useRef()
@@ -262,9 +297,10 @@ export default function Home(){
     </section>
     <div className="dock"><button className="cta" onClick={()=>{tell('');show('scan')}}><ScanBarcode/>סריקת מוצר</button></div>
     </>}
-    {mode&&<Modal close={()=>{if(!busy)close()}}>
-      {mode==='scan'?<Scanner close={close} manual={manual} onRead={code=>lookup(code,true)}/>:<section className="sheet">
-      <button className="close" aria-label="סגירה" disabled={busy} onClick={close}><X/></button>
+    {mode&&<Modal close={()=>{if(!busy)assigning?returnToItem():close()}}>
+      {mode==='barcodeScan'?<Scanner close={returnToItem} onRead={code=>{draft(code);show('barcodeConfirm')}}/>:
+      mode==='scan'?<Scanner close={close} manual={manual} onRead={code=>lookup(code,true)}/>:<section className="sheet">
+      <button className="close" aria-label="סגירה" disabled={busy} onClick={assigning?returnToItem:close}><X/></button>
       {mode==='login'?<form className="login" onSubmit={connect}>
         <h2>כניסה לספירה</h2>
         <label>שם העובד<input name="worker" autoFocus required maxLength={60} autoComplete="name"/></label>
@@ -277,8 +313,19 @@ export default function Home(){
         <p>רשימת המוצרים וההיסטוריה יישמרו. כדי לשמור עותק באקסל, ייצאו את הספירה לפני האיפוס.</p>
         <button className="cta danger" disabled={busy} onClick={resetTeam}>{busy?'מאפס…':'אישור איפוס לכל הצוות'}</button>
         <button disabled={busy} onClick={close}>ביטול</button>
+      </>:mode==='barcodeConfirm'?<>
+        <small>שיוך ברקוד · פריט {item.id}</small><h2>{item.name}</h2>
+        <div className="prior codePreview"><small>הברקוד שנסרק</small><bdi dir="ltr">{barcodeDraft}</bdi></div>
+        {itemCode?<p role="alert">לפריט כבר שויך ברקוד {itemCode}.</p>:duplicate?
+          <p role="alert">הברקוד כבר משויך לפריט {duplicate.id} · {duplicate.name}</p>:
+          <p>הברקוד יישמר לכל הצוות. לא ניתן להחליף אותו מכאן לאחר האישור.</p>}
+        {msg&&<p role="alert">{msg}</p>}
+        {!itemCode&&!duplicate&&<button className="cta" disabled={busy} onClick={assignBarcode}><Check/>{busy?'שומר…':'אישור ושמירת ברקוד'}</button>}
+        {!itemCode&&<button disabled={busy} onClick={scanBarcode}><ScanBarcode/>סריקה חוזרת</button>}
+        <button disabled={busy} onClick={returnToItem}>חזרה לפריט</button>
       </>:mode==='edit'?<>
-        <small>פריט {item.id} · {item.barcode||'ללא ברקוד'}</small><h2>{item.name}</h2>
+        <small>פריט {item.id} · {itemCode||'ללא ברקוד'}</small><h2>{item.name}</h2>
+        {data.manager&&!itemCode&&<button className="assign" disabled={busy} onClick={scanBarcode}><ScanBarcode/>סריקת ברקוד חדש</button>}
         {repeat?<>
           <div className="prior"><strong>כבר נספרו <bdi>{item.previous}</bdi> יחידות</strong>
             {item.lastWorker&&<small>עדכון אחרון על ידי <bdi>{item.lastWorker}</bdi></small>}
@@ -292,7 +339,7 @@ export default function Home(){
         </>:<p>כמה יחידות ספרת?</p>}
         <div className="step" dir="ltr">
         <button aria-label="הפחתה" onClick={()=>set(String(Math.max(0,Number(qty.replace(',','.'))-1)))}><Minus/></button>
-        <input ref={qtyInput} autoFocus={!repeat} inputMode="decimal" aria-label="כמות" placeholder="0" value={qty} onFocus={e=>e.target.select()} onChange={e=>set(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')save()}}/>
+        <input ref={qtyInput} autoFocus={!repeat&&!(data.manager&&!itemCode)} inputMode="decimal" aria-label="כמות" placeholder="0" value={qty} onFocus={e=>e.target.select()} onChange={e=>set(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')save()}}/>
         <button aria-label="הוספה" onClick={()=>set(String(Number(qty.replace(',','.'))+1))}><Plus/></button></div>
         {msg&&<p role="alert">{msg}</p>}
         {repeat&&preview!==undefined&&<div className="result" role="status">סה״כ לאחר השמירה <bdi>{operation==='add'?item.previous+' + '+qty+' = ':''}<strong>{preview}</strong></bdi></div>}
