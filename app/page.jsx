@@ -201,7 +201,7 @@ export default function Home(){
       const a=document.createElement('a')
       const blob=shared?await team('export',{all}):new Blob([exportCounts(data,counts,all)],{type:'application/vnd.ms-excel'})
       a.href=URL.createObjectURL(blob)
-      a.download='INVA-count-'+Date.now()+'.xls'
+      a.download='OCD-count-'+Date.now()+'.xls'
       a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);close()
     }catch(e){tell(e.message)}finally{wait(false)}
   }
@@ -211,7 +211,7 @@ export default function Home(){
   const choose=()=>file.current.click()
   const percent=Math.floor(counts.size*100/(products.length||1))
   return <main>
-    <header><div className="brand" dir="ltr"><i/>INVA</div>
+    <header><img className="brand" src="/ocd-superclean.webp" width="482" height="349" alt="OCD SuperClean"/>
       {data?<div className="actions">{shared?<button onClick={()=>team('logout').then(leave).catch(()=>tell('היציאה נכשלה'))}>יציאה</button>:<button aria-label="החלפת קובץ" onClick={choose} disabled={busy}><Upload size={19}/></button>}
       <button disabled={!counts.size} onClick={()=>{tell('');scope(false);show('export')}}><Download size={18}/>ייצוא</button></div>:<span>{shared?'ספירה משותפת':<><HardDrive size={16}/>שמירה במכשיר</>}</span>}
     </header>

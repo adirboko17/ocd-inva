@@ -6,8 +6,7 @@ button:disabled{opacity:.45;cursor:default}button:active{transform:scale(.98)}bu
 svg{flex:none}main{max-width:760px;margin:auto;padding:0 20px}
 header,.line,aside,.search,.step{display:flex;align-items:center;justify-content:space-between}
 header{min-height:74px;padding-top:env(safe-area-inset-top);border-bottom:1px solid var(--line)}
-.brand{font:bold 24px Arial;letter-spacing:-1.2px;display:flex;align-items:center;gap:7px}
-.brand i{height:22px;width:27px;background:linear-gradient(90deg,currentColor 15%,transparent 15% 24%,currentColor 24% 31%,transparent 31% 40%,var(--orange) 40% 65%,transparent 65% 73%,currentColor 73% 80%,transparent 80% 87%,currentColor 87%);transform:skew(-10deg)}
+.brand{display:block;width:auto;height:clamp(54px,15vw,62px)}
 header span,small,p{color:var(--dim)}header span,small{font-size:14px}
 .actions button:last-child{border:1px solid var(--line);padding:0 14px}
 .intro{text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:calc(90svh - 74px);padding:28px 0}
