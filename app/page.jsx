@@ -1,7 +1,8 @@
 'use client'
 import {useEffect,useRef,useState} from 'react'
 import {ScanBarcode,Upload,Download,Search,Plus,Minus,Check,X,ChevronLeft,HardDrive,FileSpreadsheet,PackageOpen} from 'lucide-react'
-import {readCatalog,exportCounts,checkQty} from '../inventory'
+import {readCatalog} from '../inventory'
+import {komaxExcel,mime,totalQty} from '../komax'
 import {catalogFile} from './storage'
 import Scanner from './Scanner'
 import Box from './Box'
@@ -119,6 +120,16 @@ export default function Home(){
   const [mode,show]=useState(''),[item,pick]=useState(null),[qty,set]=useState(''),[msg,tell]=useState('')
   const [all,scope]=useState(false),file=useRef(),input=useRef(),camera=useRef(false)
   const products=data?.products||[]
+  const [headers,includeHeaders]=useState(true)
+  const [operation,selectOperation]=useState('add')
+  const qtyInput=useRef()
+  const excluded=mode==='export'?products.filter(p=>!p.barcode&&(all||counts.has(p.id))):[]
+  const eligible=counts.size-excluded.filter(p=>counts.has(p.id)).length
+  const repeat=item?.previous!==undefined
+  let preview
+  if(mode==='edit'&&repeat&&qty.trim()){
+    try{preview=totalQty(item.previous,qty,operation)}catch{/* Validation is shown on save. */}
+  }
   const close=()=>{show('');tell('')}
   function reset(){filter(0);search('');more(40)}
   async function load(f,restore=false){
@@ -155,7 +166,10 @@ export default function Home(){
     return ()=>window.removeEventListener('storage',sync)
   },[data?.key])
   function edit(p,scan=false){
-    camera.current=scan;pick({...p,previous:counts.get(p.id),generation:generation.current,revision:versions.current.get(p.id)?.revision??generation.current});set(counts.get(p.id)??'');tell('');show('edit')
+    camera.current=scan
+    const current=versions.current.get(p.id)
+    pick({...p,previous:counts.get(p.id),lastWorker:current?.worker,generation:generation.current,revision:current?.revision??generation.current})
+    selectOperation('add');set('');tell('');show('edit')
   }
   function manual(){
     close();reset();setTimeout(()=>input.current?.focus(),50)
@@ -172,8 +186,8 @@ export default function Home(){
     if(saving.current)return
     saving.current=true;wait(true)
     try{
+      const value=remove?null:totalQty(item.previous,qty,operation)
       if(shared){
-        const value=remove?null:checkQty(qty.trim().replace(',','.'))
         const row=await team('save',{id:item.id,qty:value,revision:item.revision})
         if(generation.current!==item.generation)return
         merge({rows:[row],generation:item.generation});close()
@@ -184,7 +198,7 @@ export default function Home(){
       const fresh=new Map(JSON.parse(localStorage.getItem(data.key)||'[]'))
       if(fresh.get(item.id)!==item.previous){update(fresh);throw Error('הכמות השתנתה בחלון אחר. סגרו ופתחו את הפריט מחדש')}
       if(remove)fresh.delete(item.id)
-      else fresh.set(item.id,checkQty(qty.trim().replace(',','.')))
+      else fresh.set(item.id,value)
       localStorage.setItem(data.key,JSON.stringify([...fresh]))
       update(fresh);close()
       if(next)show('scan')
@@ -199,9 +213,9 @@ export default function Home(){
     wait(true)
     try{
       const a=document.createElement('a')
-      const blob=shared?await team('export',{all}):new Blob([exportCounts(data,counts,all)],{type:'application/vnd.ms-excel'})
+      const blob=shared?await team('export',{all,headers,format:'xlsx'}):new Blob([komaxExcel(products,counts,{all,headers})],{type:mime})
       a.href=URL.createObjectURL(blob)
-      a.download='OCD-count-'+Date.now()+'.xls'
+      a.download='OCD-count-'+Date.now()+'.xlsx'
       a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);close()
     }catch(e){tell(e.message)}finally{wait(false)}
   }
@@ -241,7 +255,7 @@ export default function Home(){
       {!rows.length&&<center><PackageOpen/><p>אין פריטים להצגה</p><button onClick={reset}>לכל הפריטים</button></center>}
       {rows.slice(0,limit).map(p=><button key={p.id} onClick={()=>edit(p)}>
         <div>{p.name}<small>פריט <bdi>{p.id}</bdi> · {p.barcode?<bdi>{p.barcode}</bdi>:'ללא ברקוד'}</small>
-        {shared&&counts.has(p.id)&&<small>נספר על ידי {versions.current.get(p.id)?.worker}</small>}</div>
+        {shared&&counts.has(p.id)&&<small>עדכון אחרון על ידי {versions.current.get(p.id)?.worker}</small>}</div>
         {counts.has(p.id)?<strong><Check size={16}/>{counts.get(p.id)}</strong>:<ChevronLeft size={18}/>}
       </button>)}
       {limit<rows.length&&<button onClick={()=>more(limit+40)}>הצגת מוצרים נוספים</button>}
@@ -265,22 +279,34 @@ export default function Home(){
         <button disabled={busy} onClick={close}>ביטול</button>
       </>:mode==='edit'?<>
         <small>פריט {item.id} · {item.barcode||'ללא ברקוד'}</small><h2>{item.name}</h2>
-        <p>{item.previous!==undefined?'כמות קודמת '+item.previous+' · השמירה תחליף אותה':'כמה יחידות ספרת?'}</p>
+        {repeat?<>
+          <div className="prior"><strong>כבר נספרו <bdi>{item.previous}</bdi> יחידות</strong>
+            {item.lastWorker&&<small>עדכון אחרון על ידי <bdi>{item.lastWorker}</bdi></small>}
+          </div>
+          <div className="operations" role="group" aria-label="עדכון הכמות">
+            {['add','replace'].map(op=><button key={op} aria-pressed={operation===op} disabled={busy} onClick={()=>{
+              selectOperation(op);tell('');qtyInput.current?.focus();qtyInput.current?.select()
+            }}>{op==='add'?'הוספה לקיים':'החלפת הכמות'}</button>)}
+          </div>
+          <small>{operation==='add'?'כמה יחידות להוסיף?':'מה הכמות הכוללת החדשה?'}</small>
+        </>:<p>כמה יחידות ספרת?</p>}
         <div className="step" dir="ltr">
         <button aria-label="הפחתה" onClick={()=>set(String(Math.max(0,Number(qty.replace(',','.'))-1)))}><Minus/></button>
-        <input autoFocus inputMode="decimal" aria-label="כמות" placeholder="0" value={qty} onFocus={e=>e.target.select()} onChange={e=>set(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')save()}}/>
+        <input ref={qtyInput} autoFocus={!repeat} inputMode="decimal" aria-label="כמות" placeholder="0" value={qty} onFocus={e=>e.target.select()} onChange={e=>set(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')save()}}/>
         <button aria-label="הוספה" onClick={()=>set(String(Number(qty.replace(',','.'))+1))}><Plus/></button></div>
         {msg&&<p role="alert">{msg}</p>}
+        {repeat&&preview!==undefined&&<div className="result" role="status">סה״כ לאחר השמירה <bdi>{operation==='add'?item.previous+' + '+qty+' = ':''}<strong>{preview}</strong></bdi></div>}
         <button className="cta" disabled={busy} onClick={()=>save(false,camera.current)}>{camera.current?<ScanBarcode/>:<Check/>}{busy?'שומר…':camera.current?'שמירה וסריקה הבאה':'שמירת כמות'}</button>
         {camera.current&&<button onClick={()=>save()}>שמירה וסיום</button>}
         {item.previous!==undefined&&<button onClick={()=>save(true)}>ביטול הספירה לפריט</button>}
       </>:<>
         <h2>ייצוא לאקסל</h2><p>נספרו {number(counts.size)} פריטים, מתוכם {[...counts.values()].filter(v=>Number(v)===0).length} בכמות אפס.</p>
         <select aria-label="שורות לייצוא" value={+all} onChange={e=>scope(e.target.value==='1')}><option value="0">רק פריטים שנספרו</option><option value="1">כל הרשימה</option></select>
-        {all&&<p>{data.withQuantity?'הכמות המקורית תישמר בפריטים שלא נספרו':'הכמות תישאר ריקה בפריטים שלא נספרו'}</p>}
-        <p>{shared?'כמויות הצוות ייכתבו בעמודה H ״מלאי״. שדות ספק ומחירים יישארו ריקים.':data.columns===8?'כל שמונה העמודות יישמרו, כולל ספק ומחירים. הספירה תיכתב בעמודה H ״מלאי״.':'הספירה תיכתב בעמודה הרביעית ״כמות״.'}</p>
-        <p>פורמט הייבוא טרם אומת. בדקו בתצוגה מקדימה בקומאקס לפני עדכון המלאי.</p>
-        {msg&&<p role="alert">{msg}</p>}<button className="cta" disabled={busy} onClick={download}><Download/>{busy?'מכין קובץ…':'הורדת XLS'}</button>
+        {all&&<p>הכמות תישאר ריקה לפריטים שלא נספרו.</p>}
+        <p>שתי עמודות בלבד לקומאקס · ברקוד וכמות</p>
+        <label className="headers"><input type="checkbox" checked={headers} onChange={e=>includeHeaders(e.target.checked)}/>כולל שורת כותרות</label>
+        {!!excluded.length&&<p role="alert">פריטים ללא ברקוד לא ייכללו בקובץ · {excluded.map(p=>p.id).join(', ')}</p>}
+        {msg&&<p role="alert">{msg}</p>}<button className="cta" disabled={busy||!eligible} onClick={download}><Download/>{busy?'מכין קובץ…':'הורדת XLSX'}</button>
       </>}
       </section>}
     </Modal>}

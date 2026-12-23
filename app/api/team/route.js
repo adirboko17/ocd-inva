@@ -1,19 +1,8 @@
 import {createClient} from '@supabase/supabase-js'
 import {createHmac,timingSafeEqual} from 'node:crypto'
-import header from '../../../komax-header.json'
+import {komaxExcel,mime} from '../../../komax'
 import {NextResponse} from 'next/server'
-import {readCatalog,exportCounts,checkQty,encode} from '../../../inventory'
-
-function blankCatalog(products){
-  const rows=products.map(({id,name,barcode})=>{
-    const cells=[id,name,barcode,'','','','',''].map((v,i)=>{
-      const value=v.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
-      return " <td align=right class='"+(i===0||i===3?'KodStyle':'TextStyle')+"'> "+value+"</td>"
-    })
-    return '<tr>'+cells.join('')+'</tr>'
-  })
-  return readCatalog(encode([header,...rows,'</TABLE> '].join('\r\r\n')))
-}
+import {checkQty} from '../../../inventory'
 
 const secret=process.env.INVA_SERVER_TOKEN
 const code=process.env.INVA_TEAM_CODE
@@ -110,11 +99,15 @@ export async function POST(request){
       return json(data)
     }
     if(action==='export'){
-      const catalog=blankCatalog(await read(db,'inva_products','id,name,barcode'))
+      if(body.format!=='xlsx')return json({error:'רעננו את הדף לקבלת הייצוא החדש'},409)
+      const products=await read(db,'inva_products','id,barcode')
       const {rows}=await snapshot(db)
       const counts=new Map(rows.filter(r=>r.qty!==null).map(r=>[r.id,String(r.qty)]))
       if(!counts.size)return json({error:'אין ספירות לייצוא'},400)
-      return new Response(exportCounts(catalog,counts,body.all===true),{headers:{'Content-Type':'application/vnd.ms-excel','Cache-Control':'private, no-store'}})
+      try{
+        const file=komaxExcel(products,counts,{all:body.all===true,headers:body.headers!==false})
+        return new Response(file,{headers:{'Content-Type':mime,'Cache-Control':'private, no-store'}})
+      }catch(e){return json({error:e.message},400)}
     }
     return json({},400)
   }catch(e){

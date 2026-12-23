@@ -73,3 +73,11 @@ dialog:has(.scanner){margin:0;max-width:none;max-height:none;height:100dvh;backg
 .summaryTitle{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .restart{color:#982d19;background:#fff0e9;padding:0 12px;font-size:15px}
 .danger,.danger:hover{background:#ab331d;color:white}
+.prior{padding:10px;background:#fff2e9;border-radius:12px;overflow-wrap:anywhere}
+.prior strong{font-size:18px}
+.operations{display:flex;gap:4px;background:#f0f0ec;padding:4px;border-radius:14px;margin:14px 0 10px}
+.operations button{flex:1;font-size:15px}
+.operations [aria-pressed=true]{background:#202322;color:white}
+.result,.headers{display:flex;align-items:center;justify-content:center;gap:9px;margin:0 0 16px}
+.result strong{font-size:20px;color:#00704f}
+.headers input{width:19px;height:19px;accent-color:#222}
