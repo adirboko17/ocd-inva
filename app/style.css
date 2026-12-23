@@ -69,3 +69,6 @@ dialog:has(.scanner){margin:0;max-width:none;max-height:none;height:100dvh;backg
 .pin span:not(:empty){background:#fff5ee;border-color:#f8ae8a}
 .pin:focus-within .active{border-color:var(--orange);box-shadow:0 0 0 3px #ff602d24;background:white}
 .pin:focus-within .active:empty::before{content:'';height:22px;width:2px;background:var(--orange)}
+.summaryTitle{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.restart{color:#982d19;background:#fff0e9;padding:0 12px;font-size:15px}
+.danger,.danger:hover{background:#ab331d;color:white}

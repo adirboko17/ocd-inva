@@ -15,7 +15,7 @@ function Modal({children,close}){
     document.body.style.overflow='hidden'
     return ()=>{dialog.close();document.body.style.overflow=''}
   },[])
-  return <dialog ref={el} onCancel={close}>{children}</dialog>
+  return <dialog ref={el} onCancel={e=>{e.preventDefault();close()}}>{children}</dialog>
 }
 const number=n=>n.toLocaleString('he-IL')
 function TeamPin(){
@@ -55,14 +55,44 @@ export default function Home(){
   const [numericPin,setNumericPin]=useState(true)
   const [worker,identify]=useState(''),[syncState,status]=useState('מתחבר…')
   const versions=useRef(new Map()),saving=useRef(false)
-  function merge(rows){
+  const generation=useRef(null)
+  const [review,setReview]=useState(null)
+  function merge({rows,generation:round}){
+    if(generation.current!==null&&round<generation.current)return
+    if(round!==generation.current){
+      if(generation.current!==null){
+        reset();placeNotice()
+      }
+      versions.current.clear()
+      generation.current=round
+    }
     for(const row of rows){
       if(row.revision>(versions.current.get(row.id)?.revision||0))versions.current.set(row.id,row)
     }
     update(new Map([...versions.current.values()].filter(r=>r.qty!==null).map(r=>[r.id,String(r.qty)])))
   }
+  function placeNotice(){
+    show('');tell('התחילה ספירה חדשה. הרשימה עודכנה לכל הצוות.')
+  }
+  function reviewReset(){
+    const changes=[...versions.current.values()].reduce((total,row)=>total+row.revision-generation.current,0)
+    setReview({generation:generation.current,changes,size:counts.size})
+    tell('');show('reset')
+  }
+  async function resetTeam(){
+    if(saving.current)return
+    saving.current=true;wait(true)
+    try{
+      const state=await team('reset',{generation:review.generation,changes:review.changes,confirm:true})
+      merge(state);reset();placeNotice()
+    }catch(e){
+      if(e.status===401){leave();show('login');return}
+      if(e.status===409)await team('counts').then(merge).catch(()=>{})
+      show('');tell(e.message)
+    }finally{saving.current=false;wait(false)}
+  }
   function leave(){
-    versions.current.clear();update(new Map());identify('');setData(null);close();reset()
+    generation.current=null;versions.current.clear();update(new Map());identify('');setData(null);close();reset()
   }
   async function connect(event){
     event?.preventDefault()
@@ -72,7 +102,7 @@ export default function Home(){
       if(fields)await team('login',fields)
       const result=await team('catalog')
       const rows=await team('counts')
-      versions.current.clear();merge(rows)
+      generation.current=null;versions.current.clear();merge(rows)
       identify(result.worker);setData({...result,columns:8,withQuantity:false});close();reset()
     }catch(e){
       if(e.status===401){
@@ -125,7 +155,7 @@ export default function Home(){
     return ()=>window.removeEventListener('storage',sync)
   },[data?.key])
   function edit(p,scan=false){
-    camera.current=scan;pick({...p,previous:counts.get(p.id),revision:versions.current.get(p.id)?.revision||0});set(counts.get(p.id)??'');tell('');show('edit')
+    camera.current=scan;pick({...p,previous:counts.get(p.id),generation:generation.current,revision:versions.current.get(p.id)?.revision??generation.current});set(counts.get(p.id)??'');tell('');show('edit')
   }
   function manual(){
     close();reset();setTimeout(()=>input.current?.focus(),50)
@@ -145,7 +175,8 @@ export default function Home(){
       if(shared){
         const value=remove?null:checkQty(qty.trim().replace(',','.'))
         const row=await team('save',{id:item.id,qty:value,revision:item.revision})
-        merge([row]);close()
+        if(generation.current!==item.generation)return
+        merge({rows:[row],generation:item.generation});close()
         if(next)show('scan')
         else if(!remove)tell('נשמרו '+row.qty+' יחידות · '+item.name)
         return
@@ -194,8 +225,10 @@ export default function Home(){
       {!shared&&msg&&<button onClick={choose} disabled={busy}><Upload size={16}/>פתיחת קובץ מהמכשיר</button>}
     </section>:<>
     <section className="summary">
-      <h1>ספירת מלאי</h1>
-      {shared&&<small role="status">{worker} · {syncState}</small>}
+      <div className="summaryTitle"><h1>ספירת מלאי</h1>
+        {data.manager&&<button className="restart" disabled={busy||!counts.size} onClick={reviewReset}>איפוס ספירה</button>}
+      </div>
+      {shared&&<small role="status">{worker} · {data.manager?'מנהל · ':''}{syncState}</small>}
       <div className="line"><span><b>{number(counts.size)}</b> מתוך {number(products.length)} פריטים</span><strong>{percent}%</strong></div>
       <progress value={counts.size} max={products.length}/>
     </section>
@@ -224,7 +257,13 @@ export default function Home(){
         {numericPin?<TeamPin/>:<label>קוד צוות<input name="pin" type="password" dir="ltr" required autoComplete="current-password"/></label>}
         {msg&&<p role="alert">{msg}</p>}
         <button disabled={busy} className="cta">{busy?'מתחבר…':'כניסה'}</button>
-      </form>:mode==='edit'?<>
+      </form>:mode==='reset'?<>
+        <h2>להתחיל ספירה חדשה?</h2>
+        <p>האיפוס יחזיר את כל הפריטים למצב ״טרם נספר״ אצל כל העובדים. מספר הפריטים שנספרו כעת הוא <b>{number(review.size)}</b>.</p>
+        <p>רשימת המוצרים וההיסטוריה יישמרו. כדי לשמור עותק באקסל, ייצאו את הספירה לפני האיפוס.</p>
+        <button className="cta danger" disabled={busy} onClick={resetTeam}>{busy?'מאפס…':'אישור איפוס לכל הצוות'}</button>
+        <button disabled={busy} onClick={close}>ביטול</button>
+      </>:mode==='edit'?<>
         <small>פריט {item.id} · {item.barcode||'ללא ברקוד'}</small><h2>{item.name}</h2>
         <p>{item.previous!==undefined?'כמות קודמת '+item.previous+' · השמירה תחליף אותה':'כמה יחידות ספרת?'}</p>
         <div className="step" dir="ltr">

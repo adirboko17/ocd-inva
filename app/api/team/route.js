@@ -25,22 +25,30 @@ function session(request){
   const [body,mac]=request.cookies.get(cookie)?.value.split('.')||[]
   if(!body||!mac||sign(body+code)!==mac)return null
   const user=JSON.parse(Buffer.from(body,'base64url').toString())
-  return user.exp>Date.now()?user.worker:null
+  return user.exp>Date.now()?user:null
 }
 const attempts=new Map()
-function login(request,{worker,pin}){
+async function login(request,{worker,pin},db){
   const ip=request.headers.get('x-real-ip')||'local'
   const now=Date.now()
   for(const [key,v] of attempts)if(v.until<now)attempts.delete(key)
   const state=attempts.get(ip)||{until:now+60000,n:0}
   if(state.n>=12)return json({error:'יותר מדי ניסיונות. נסו שוב בעוד דקה'},429)
-  if(typeof pin!=='string'||!timingSafeEqual(Buffer.from(sign(pin.trim().toUpperCase())),Buffer.from(sign(code)))){
-    state.n++;attempts.set(ip,state)
-    return json({error:'קוד הצוות שגוי'},401)
-  }
   if(typeof worker!=='string'||!worker.trim()||worker.length>60)return json({error:'הזינו שם עובד'},400)
+  const value=typeof pin==='string'?pin.trim().toUpperCase():''
+  const employee=timingSafeEqual(Buffer.from(sign(value)),Buffer.from(sign(code)))
+  let manager=false
+  if(!employee){
+    state.n++;attempts.set(ip,state)
+    if(/^\d{4}$/.test(value)){
+      const {data,error}=await db.rpc('inva_manager_login',{proof:sign('manager:'+value)})
+      if(error)throw error
+      manager=data===true
+    }
+    if(!manager)return json({error:'קוד הכניסה שגוי'},401)
+  }
   attempts.delete(ip)
-  const body=Buffer.from(JSON.stringify({worker:worker.trim(),exp:now+43200000})).toString('base64url')
+  const body=Buffer.from(JSON.stringify({worker:worker.trim(),manager,exp:now+43200000})).toString('base64url')
   const res=json({worker:worker.trim()})
   res.cookies.set(cookie,body+'.'+sign(body+code),{httpOnly:true,sameSite:'strict',secure:request.nextUrl.protocol==='https:'||request.headers.get('x-forwarded-proto')==='https',path:'/',maxAge:43200})
   return res
@@ -55,7 +63,7 @@ async function read(db,table,fields){
   }
 }
 async function snapshot(db){
-  const {data,error}=await db.rpc('inva_snapshot')
+  const {data,error}=await db.rpc('inva_state')
   if(error||!data)throw Error('snapshot unavailable')
   return data
 }
@@ -65,18 +73,34 @@ export async function POST(request){
   try{
     const body=await request.json()
     const {action,id,qty,revision}=body
-    if(action==='login')return login(request,body)
+    const db=createClient(process.env.NEXT_PUBLIC_SUPABASE_URL,process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,options)
+    if(action==='login')return await login(request,body,db)
     if(action==='logout'){
       const res=json({});res.cookies.delete(cookie);return res
     }
-    const worker=session(request)
-    if(!worker)return json({error:'יש להיכנס עם קוד צוות',numericPin:/^[0-9]{4}$/.test(code)},401)
-    const db=createClient(process.env.NEXT_PUBLIC_SUPABASE_URL,process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,options)
+    const user=session(request)
+    if(!user)return json({error:'יש להיכנס עם קוד צוות',numericPin:/^[0-9]{4}$/.test(code)},401)
+    const {worker,manager=false}=user
     if(action==='catalog'){
       const products=await read(db,'inva_products','id,name,barcode')
-      return json({worker,products})
+      return json({worker,manager,products})
     }
-    if(action==='counts')return json(await snapshot(db))
+    if(action==='counts'){
+      if(body.version===2)return json(await snapshot(db))
+      // Older clients still expect a plain list including reset revisions.
+      const {data,error}=await db.rpc('inva_snapshot')
+      if(error)throw error
+      return json(data)
+    }
+    if(action==='reset'){
+      if(manager!==true)return json({error:'רק מנהל יכול לאפס ספירה'},403)
+      const {generation,changes,confirm}=body
+      if(confirm!==true||!Number.isSafeInteger(generation)||generation<0||!Number.isSafeInteger(changes)||changes<1)return json({},400)
+      const {data,error}=await db.rpc('inva_reset',{proof:sign('authorize-reset'),actor:worker,expected_generation:generation,expected_changes:changes})
+      if(error)throw error
+      if(!data)return json({error:'הספירה השתנתה. בדקו את הנתונים ואשרו מחדש.'},409)
+      return json(await snapshot(db))
+    }
     if(action==='save'){
       if(typeof id!=='string'||!Number.isSafeInteger(revision)||revision<0)return json({},400)
       if(qty!==null){try{checkQty(qty)}catch(e){return json({error:e.message},400)}}
@@ -87,7 +111,7 @@ export async function POST(request){
     }
     if(action==='export'){
       const catalog=blankCatalog(await read(db,'inva_products','id,name,barcode'))
-      const rows=await snapshot(db)
+      const {rows}=await snapshot(db)
       const counts=new Map(rows.filter(r=>r.qty!==null).map(r=>[r.id,String(r.qty)]))
       if(!counts.size)return json({error:'אין ספירות לייצוא'},400)
       return new Response(exportCounts(catalog,counts,body.all===true),{headers:{'Content-Type':'application/vnd.ms-excel','Cache-Control':'private, no-store'}})
