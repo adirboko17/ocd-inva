@@ -44,6 +44,8 @@ dialog:has(.scanner){margin:0;max-width:none;max-height:none;height:100dvh;backg
 .scanner header,.scanner footer{position:absolute;left:0;right:0;padding:calc(14px + env(safe-area-inset-top)) 16px 14px;border:none;font-size:18px;font-weight:600}
 .scanner header span{width:44px}.scanner footer{bottom:0;text-align:center;padding:0 8px calc(20px + env(safe-area-inset-bottom))}
 .scanner button{background:#ffffff26;padding:10px;margin:0 4px;font-size:16px}
+.scanner footer button{margin:3px;padding:10px 12px}
+@media(max-width:390px){.scanner footer button{font-size:14px;gap:5px;padding:9px 7px}.scanner footer button svg{width:19px}}
 .scanner [aria-pressed=true]{background:#ffd069;color:#222}
 .scanner p{color:white;margin:0 0 16px;font-size:16px}
 .frame,.error{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:min(86%,480px)}

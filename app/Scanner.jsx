@@ -79,7 +79,7 @@ export default function Scanner({onRead,close,manual}){
     {error&&<div className="error"><ScanLine size={42}/><p>{error}</p><button onClick={()=>retry(attempt+1)}>ניסיון נוסף</button></div>}
     <footer><p role="status">{tip||(!error&&'מקמו ברקוד או קוד QR בתוך המסגרת')}</p>
     <input hidden ref={photo} type="file" accept="image/*" onChange={fromPhoto}/>
-    <button onClick={()=>photo.current.click()}><ImagePlus/>מתמונה</button>
+    <button onClick={()=>photo.current.click()}><ImagePlus/>סריקת ברקוד מתמונה</button>
     <button onClick={manual}><Keyboard/>חיפוש ידני</button></footer>
   </div>
 }
