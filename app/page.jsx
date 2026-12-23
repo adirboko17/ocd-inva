@@ -18,10 +18,41 @@ function Modal({children,close}){
   return <dialog ref={el} onCancel={close}>{children}</dialog>
 }
 const number=n=>n.toLocaleString('he-IL')
+function TeamPin(){
+  const [pin,setPin]=useState('')
+  const [cursor,move]=useState(0)
+  function enter(input){
+    const clean=input.value.replace(/[^0-9]/g,'').slice(0,4)
+    input.value=clean
+    setPin(clean)
+    move(input.selectionStart??clean.length)
+  }
+  return <label>קוד צוות
+    <span className="pin" dir="ltr">
+      <input aria-label="קוד צוות, ארבע ספרות" name="pin" type="password"
+        inputMode="numeric" autoComplete="current-password" required pattern="[0-9]{4}"
+        maxLength={4} value={pin} onChange={e=>enter(e.target)}
+        onSelect={e=>move(e.target.selectionStart)}
+        onPaste={e=>{
+          e.preventDefault()
+          const digits=e.clipboardData.getData('text').replace(/[^0-9]/g,'')
+          if(digits){e.target.value=digits;enter(e.target)}
+        }}
+        onClick={e=>{
+          const input=e.currentTarget,rect=input.getBoundingClientRect()
+          const pos=Math.max(0,Math.min(pin.length,Math.floor(4*(e.clientX-rect.left)/rect.width)))
+          input.setSelectionRange(pos,Math.min(pin.length,pos+1))
+          move(pos)
+        }}/>
+      {[0,1,2,3].map(i=><span key={i} aria-hidden="true"
+        className={i===Math.min(3,cursor)?'active':''}>{pin[i]?'●':''}</span>)}
+    </span>
+  </label>
+}
 export default function Home(){
   const [data,setData]=useState(null),[counts,update]=useState(new Map()),[busy,wait]=useState(false)
   const [last,setLast]=useState(null)
-  const [numericPin,setNumericPin]=useState(false)
+  const [numericPin,setNumericPin]=useState(true)
   const [worker,identify]=useState(''),[syncState,status]=useState('מתחבר…')
   const versions=useRef(new Map()),saving=useRef(false)
   function merge(rows){
@@ -190,9 +221,7 @@ export default function Home(){
       {mode==='login'?<form className="login" onSubmit={connect}>
         <h2>כניסה לספירה</h2>
         <label>שם העובד<input name="worker" autoFocus required maxLength={60} autoComplete="name"/></label>
-        <label>קוד צוות<input name="pin" type="password" dir="ltr" required autoComplete="current-password"
-          inputMode={numericPin?'numeric':'text'} maxLength={numericPin?4:undefined}
-          pattern={numericPin?'[0-9]{4}':undefined} placeholder={numericPin?'4 ספרות':undefined}/></label>
+        {numericPin?<TeamPin/>:<label>קוד צוות<input name="pin" type="password" dir="ltr" required autoComplete="current-password"/></label>}
         {msg&&<p role="alert">{msg}</p>}
         <button disabled={busy} className="cta">{busy?'מתחבר…':'כניסה'}</button>
       </form>:mode==='edit'?<>

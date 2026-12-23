@@ -63,3 +63,9 @@ dialog:has(.scanner){margin:0;max-width:none;max-height:none;height:100dvh;backg
 .login input{display:block;width:100%;border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:6px}
 .login input:focus{outline:2px solid var(--orange)}
 .sheet [role=alert]{color:#a03013}
+.pin{display:grid;position:relative;grid-template-columns:repeat(4,1fr);gap:10px;margin:7px 0 22px}
+.login .pin input{position:absolute;inset:0;opacity:0;margin:0;padding:0;height:100%;cursor:text;font-size:18px}
+.pin span{display:grid;place-items:center;height:clamp(52px,15vw,66px);font-size:19px;border-radius:14px;border:1.5px solid #cecec7;background:#faf9f5;transition:background .15s,border-color .15s,box-shadow .15s}
+.pin span:not(:empty){background:#fff5ee;border-color:#f8ae8a}
+.pin:focus-within .active{border-color:var(--orange);box-shadow:0 0 0 3px #ff602d24;background:white}
+.pin:focus-within .active:empty::before{content:'';height:22px;width:2px;background:var(--orange)}
