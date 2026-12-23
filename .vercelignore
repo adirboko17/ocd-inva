@@ -1,0 +1,15 @@
+private/
+outputs/
+test-results/
+.env*
+*.xls
+*.xlsx
+*.log
+INVA.html
+index.html
+app.js
+team-test.cjs
+mobile.cjs
+test.cjs
+database/
+

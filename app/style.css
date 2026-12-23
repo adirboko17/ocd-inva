@@ -59,3 +59,7 @@ dialog:has(.scanner){margin:0;max-width:none;max-height:none;height:100dvh;backg
 @media(min-width:700px){dialog{margin:auto;border-radius:24px}main{padding:0 24px}.dock button{max-width:712px}}
 @media(max-height:500px){.scanner footer p{display:none}.scanner footer{padding-bottom:5px}.scanner header{padding-top:4px}.frame{height:40dvh}.error{padding:6px}.error>svg{display:none}}
 @media(prefers-reduced-motion:reduce){.frame div{animation:none}}
+.login label{display:block;text-align:right;margin:14px 0;font-weight:600}
+.login input{display:block;width:100%;border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:6px}
+.login input:focus{outline:2px solid var(--orange)}
+.sheet [role=alert]{color:#a03013}

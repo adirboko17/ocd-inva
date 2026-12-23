@@ -5,6 +5,7 @@ import {readCatalog,exportCounts,checkQty} from '../inventory'
 import {catalogFile} from './storage'
 import Scanner from './Scanner'
 import Box from './Box'
+import {shared,team,follow} from './team'
 
 function Modal({children,close}){
   const el=useRef()
@@ -18,7 +19,37 @@ function Modal({children,close}){
 }
 const number=n=>n.toLocaleString('he-IL')
 export default function Home(){
-  const [data,setData]=useState(null),[counts,update]=useState(new Map()),[busy,wait]=useState(true)
+  const [data,setData]=useState(null),[counts,update]=useState(new Map()),[busy,wait]=useState(false)
+  const [last,setLast]=useState(null)
+  const [worker,identify]=useState(''),[syncState,status]=useState('מתחבר…')
+  const versions=useRef(new Map()),saving=useRef(false)
+  function merge(rows){
+    for(const row of rows){
+      if(row.revision>(versions.current.get(row.id)?.revision||0))versions.current.set(row.id,row)
+    }
+    update(new Map([...versions.current.values()].filter(r=>r.qty!==null).map(r=>[r.id,String(r.qty)])))
+  }
+  function leave(){
+    versions.current.clear();update(new Map());identify('');setData(null);close();reset()
+  }
+  async function connect(event){
+    event?.preventDefault()
+    const fields=event?Object.fromEntries(new FormData(event.currentTarget)):null
+    wait(true);tell('')
+    try{
+      if(fields)await team('login',fields)
+      const result=await team('catalog')
+      const rows=await team('counts')
+      versions.current.clear();merge(rows)
+      identify(result.worker);setData({...result,columns:8,withQuantity:false});close();reset()
+    }catch(e){
+      if(e.status===401)show('login')
+      if(fields||e.status!==401)tell(e.message)
+    }finally{wait(false)}
+  }
+  useEffect(()=>{
+    if(shared&&worker)return follow(merge,status,()=>{leave();show('login')})
+  },[worker])
   const [q,search]=useState(''),[tab,filter]=useState(0),[limit,more]=useState(40)
   const [mode,show]=useState(''),[item,pick]=useState(null),[qty,set]=useState(''),[msg,tell]=useState('')
   const [all,scope]=useState(false),file=useRef(),input=useRef(),camera=useRef(false)
@@ -37,16 +68,29 @@ export default function Home(){
     }catch(e){tell(e.message)}
     finally{wait(false)}
   }
+  async function start(){
+    if(shared)return connect()
+    wait(true);tell('')
+    try{
+      const response=await fetch('/api/catalog',{cache:'no-store'})
+      if(!response.ok)throw Error()
+      await load(await response.blob(),true)
+    }catch{
+      wait(false)
+      tell('הרשימה המובנית אינה זמינה כאן. אפשר לפתוח קובץ מהמכשיר.')
+    }
+  }
   useEffect(()=>{
-    catalogFile().then(f=>f?load(f,true):wait(false)).catch(()=>{wait(false);tell('יש לאפשר שמירה מקומית בדפדפן')})
+    if(!shared)catalogFile().then(setLast).catch(()=>{})
   },[])
   useEffect(()=>{
+    if(shared)return
     function sync(e){if(e.key===data?.key)update(new Map(JSON.parse(e.newValue||'[]')))}
     window.addEventListener('storage',sync)
     return ()=>window.removeEventListener('storage',sync)
   },[data?.key])
   function edit(p,scan=false){
-    camera.current=scan;pick({...p,previous:counts.get(p.id)});set(counts.get(p.id)??'');tell('');show('edit')
+    camera.current=scan;pick({...p,previous:counts.get(p.id),revision:versions.current.get(p.id)?.revision||0});set(counts.get(p.id)??'');tell('');show('edit')
   }
   function manual(){
     close();reset();setTimeout(()=>input.current?.focus(),50)
@@ -59,8 +103,18 @@ export default function Home(){
     close();reset();search(code);window.scrollTo(0,0)
     tell(matched.length?'נמצאו כמה התאמות. בחרו פריט מהרשימה':'הקוד לא נמצא. חפשו לפי שם או מספר פריט')
   }
-  function save(remove=false,next=false){
+  async function save(remove=false,next=false){
+    if(saving.current)return
+    saving.current=true;wait(true)
     try{
+      if(shared){
+        const value=remove?null:checkQty(qty.trim().replace(',','.'))
+        const row=await team('save',{id:item.id,qty:value,revision:item.revision})
+        merge([row]);close()
+        if(next)show('scan')
+        else if(!remove)tell('נשמרו '+row.qty+' יחידות · '+item.name)
+        return
+      }
       const fresh=new Map(JSON.parse(localStorage.getItem(data.key)||'[]'))
       if(fresh.get(item.id)!==item.previous){update(fresh);throw Error('הכמות השתנתה בחלון אחר. סגרו ופתחו את הפריט מחדש')}
       if(remove)fresh.delete(item.id)
@@ -69,15 +123,21 @@ export default function Home(){
       update(fresh);close()
       if(next)show('scan')
       else if(!remove)tell('נשמרו '+fresh.get(item.id)+' יחידות · '+item.name)
-    }catch(e){tell(e.message)}
+    }catch(e){
+      tell(e.message)
+      if(e.status===409)await team('counts').then(merge).catch(()=>{})
+      if(e.status===401){leave();show('login')}
+    }finally{saving.current=false;wait(false)}
   }
-  function download(){
+  async function download(){
+    wait(true)
     try{
       const a=document.createElement('a')
-      a.href=URL.createObjectURL(new Blob([exportCounts(data,counts,all)],{type:'application/vnd.ms-excel'}))
+      const blob=shared?await team('export',{all}):new Blob([exportCounts(data,counts,all)],{type:'application/vnd.ms-excel'})
+      a.href=URL.createObjectURL(blob)
       a.download='INVA-count-'+Date.now()+'.xls'
       a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);close()
-    }catch(e){tell(e.message)}
+    }catch(e){tell(e.message)}finally{wait(false)}
   }
   const term=q.trim().toLowerCase()
   const rows=products.filter(p=>(!tab||[true,!counts.has(p.id),counts.has(p.id),!p.barcode][tab])&&
@@ -86,19 +146,21 @@ export default function Home(){
   const percent=Math.floor(counts.size*100/(products.length||1))
   return <main>
     <header><div className="brand" dir="ltr"><i/>INVA</div>
-      {data?<div className="actions"><button aria-label="החלפת קובץ" onClick={choose} disabled={busy}><Upload size={19}/></button>
-      <button disabled={!counts.size} onClick={()=>{tell('');scope(false);show('export')}}><Download size={18}/>ייצוא</button></div>:<span><HardDrive size={16}/>שמירה במכשיר</span>}
+      {data?<div className="actions">{shared?<button onClick={()=>team('logout').then(leave).catch(()=>tell('היציאה נכשלה'))}>יציאה</button>:<button aria-label="החלפת קובץ" onClick={choose} disabled={busy}><Upload size={19}/></button>}
+      <button disabled={!counts.size} onClick={()=>{tell('');scope(false);show('export')}}><Download size={18}/>ייצוא</button></div>:<span>{shared?'ספירה משותפת':<><HardDrive size={16}/>שמירה במכשיר</>}</span>}
     </header>
     <input ref={file} type="file" hidden accept=".xls" onChange={e=>{load(e.target.files[0]);e.target.value=''}}/>
     {!mode&&msg&&<aside role="status">{msg}<button onClick={()=>tell('')} aria-label="הסתרה"><X size={17}/></button></aside>}
-    {!data?<section className="intro" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();load(e.dataTransfer.files[0])}}>
+    {!data?<section className="intro" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!shared)load(e.dataTransfer.files[0])}}>
       <Box/><h1>ספירת מלאי</h1>
-      <p>העלו את רשימת המוצרים מקומאקס<br/>כדי להתחיל לסרוק ולספור.</p>
-      <button className="cta" onClick={choose} disabled={busy}><Upload/>{busy?'טוען רשימה…':'בחירת קובץ מוצרים'}</button>
-      <small><FileSpreadsheet size={16}/>קובץ Excel בפורמט XLS</small>
+      <p>סרקו מוצר, הזינו כמות והמשיכו לפריט הבא.<br/>{shared?'הספירה מתעדכנת אצל כל הצוות.':'הספירה נשמרת במכשיר הזה.'}</p>
+      <button className="cta" onClick={start} disabled={busy}><ScanBarcode/>{busy?'טוען רשימה…':'בואו נתחיל'}</button>
+      {last&&<button disabled={busy} onClick={()=>load(last,true)}><FileSpreadsheet size={16}/>המשך מהקובץ שהועלה</button>}
+      {!shared&&msg&&<button onClick={choose} disabled={busy}><Upload size={16}/>פתיחת קובץ מהמכשיר</button>}
     </section>:<>
     <section className="summary">
       <h1>ספירת מלאי</h1>
+      {shared&&<small role="status">{worker} · {syncState}</small>}
       <div className="line"><span><b>{number(counts.size)}</b> מתוך {number(products.length)} פריטים</span><strong>{percent}%</strong></div>
       <progress value={counts.size} max={products.length}/>
     </section>
@@ -110,17 +172,24 @@ export default function Home(){
     <section className="list">
       {!rows.length&&<center><PackageOpen/><p>אין פריטים להצגה</p><button onClick={reset}>לכל הפריטים</button></center>}
       {rows.slice(0,limit).map(p=><button key={p.id} onClick={()=>edit(p)}>
-        <div>{p.name}<small>פריט <bdi>{p.id}</bdi> · {p.barcode?<bdi>{p.barcode}</bdi>:'ללא ברקוד'}</small></div>
+        <div>{p.name}<small>פריט <bdi>{p.id}</bdi> · {p.barcode?<bdi>{p.barcode}</bdi>:'ללא ברקוד'}</small>
+        {shared&&counts.has(p.id)&&<small>נספר על ידי {versions.current.get(p.id)?.worker}</small>}</div>
         {counts.has(p.id)?<strong><Check size={16}/>{counts.get(p.id)}</strong>:<ChevronLeft size={18}/>}
       </button>)}
       {limit<rows.length&&<button onClick={()=>more(limit+40)}>הצגת מוצרים נוספים</button>}
     </section>
     <div className="dock"><button className="cta" onClick={()=>{tell('');show('scan')}}><ScanBarcode/>סריקת מוצר</button></div>
     </>}
-    {mode&&<Modal close={close}>
+    {mode&&<Modal close={()=>{if(!busy)close()}}>
       {mode==='scan'?<Scanner close={close} manual={manual} onRead={code=>lookup(code,true)}/>:<section className="sheet">
-      <button className="close" aria-label="סגירה" onClick={close}><X/></button>
-      {mode==='edit'?<>
+      <button className="close" aria-label="סגירה" disabled={busy} onClick={close}><X/></button>
+      {mode==='login'?<form className="login" onSubmit={connect}>
+        <h2>כניסה לספירה</h2>
+        <label>שם העובד<input name="worker" autoFocus required maxLength={60} autoComplete="name"/></label>
+        <label>קוד צוות<input name="pin" type="password" dir="ltr" required autoComplete="current-password"/></label>
+        {msg&&<p role="alert">{msg}</p>}
+        <button disabled={busy} className="cta">{busy?'מתחבר…':'כניסה'}</button>
+      </form>:mode==='edit'?<>
         <small>פריט {item.id} · {item.barcode||'ללא ברקוד'}</small><h2>{item.name}</h2>
         <p>{item.previous!==undefined?'כמות קודמת '+item.previous+' · השמירה תחליף אותה':'כמה יחידות ספרת?'}</p>
         <div className="step" dir="ltr">
@@ -128,16 +197,16 @@ export default function Home(){
         <input autoFocus inputMode="decimal" aria-label="כמות" placeholder="0" value={qty} onFocus={e=>e.target.select()} onChange={e=>set(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')save()}}/>
         <button aria-label="הוספה" onClick={()=>set(String(Number(qty.replace(',','.'))+1))}><Plus/></button></div>
         {msg&&<p role="alert">{msg}</p>}
-        <button className="cta" onClick={()=>save(false,camera.current)}>{camera.current?<ScanBarcode/>:<Check/>}{camera.current?'שמירה וסריקה הבאה':'שמירת כמות'}</button>
+        <button className="cta" disabled={busy} onClick={()=>save(false,camera.current)}>{camera.current?<ScanBarcode/>:<Check/>}{busy?'שומר…':camera.current?'שמירה וסריקה הבאה':'שמירת כמות'}</button>
         {camera.current&&<button onClick={()=>save()}>שמירה וסיום</button>}
         {item.previous!==undefined&&<button onClick={()=>save(true)}>ביטול הספירה לפריט</button>}
       </>:<>
         <h2>ייצוא לאקסל</h2><p>נספרו {number(counts.size)} פריטים, מתוכם {[...counts.values()].filter(v=>Number(v)===0).length} בכמות אפס.</p>
         <select aria-label="שורות לייצוא" value={+all} onChange={e=>scope(e.target.value==='1')}><option value="0">רק פריטים שנספרו</option><option value="1">כל הרשימה</option></select>
         {all&&<p>{data.withQuantity?'הכמות המקורית תישמר בפריטים שלא נספרו':'הכמות תישאר ריקה בפריטים שלא נספרו'}</p>}
-        <p>{data.columns===8?'כל שמונה העמודות יישמרו, כולל ספק ומחירים. הספירה תיכתב בעמודה H ״מלאי״.':'הספירה תיכתב בעמודה הרביעית ״כמות״.'}</p>
+        <p>{shared?'כמויות הצוות ייכתבו בעמודה H ״מלאי״. שדות ספק ומחירים יישארו ריקים.':data.columns===8?'כל שמונה העמודות יישמרו, כולל ספק ומחירים. הספירה תיכתב בעמודה H ״מלאי״.':'הספירה תיכתב בעמודה הרביעית ״כמות״.'}</p>
         <p>פורמט הייבוא טרם אומת. בדקו בתצוגה מקדימה בקומאקס לפני עדכון המלאי.</p>
-        {msg&&<p role="alert">{msg}</p>}<button className="cta" onClick={download}><Download/>הורדת XLS</button>
+        {msg&&<p role="alert">{msg}</p>}<button className="cta" disabled={busy} onClick={download}><Download/>{busy?'מכין קובץ…':'הורדת XLS'}</button>
       </>}
       </section>}
     </Modal>}
