@@ -3,6 +3,7 @@ import {useEffect,useRef,useState} from 'react'
 import {ScanBarcode,Upload,Download,Search,Plus,Minus,Check,X,ChevronLeft,HardDrive,FileSpreadsheet,PackageOpen} from 'lucide-react'
 import {readCatalog} from '../inventory'
 import {komaxExcel,mime,totalQty} from '../komax'
+import {alternate,productMatches} from '../barcode.cjs'
 import {catalogFile} from './storage'
 import Scanner from './Scanner'
 import Box from './Box'
@@ -133,7 +134,8 @@ export default function Home(){
   const products=data?.products||[]
   const itemCode=item?.barcode||products.find(p=>p.id===item?.id)?.barcode
   const assigning=mode==='barcodeScan'||mode==='barcodeConfirm'
-  const duplicate=assigning&&barcodeDraft?products.find(p=>p.barcode===barcodeDraft&&p.id!==item.id):null
+  const otherCode=alternate(barcodeDraft)
+  const duplicate=assigning&&barcodeDraft?products.find(p=>(p.barcode===barcodeDraft||p.barcode===otherCode)&&p.id!==item.id):null
   function returnToItem(){
     if(busy)return
     draft('');tell('');show('edit')
@@ -211,8 +213,7 @@ export default function Home(){
   }
   function lookup(code,scan){
     if(!code)return
-    const hits=products.filter(p=>p.barcode===code)
-    const matched=hits.length?hits:products.filter(p=>p.id===code)
+    const matched=productMatches(products,code)
     if(matched.length===1)return edit(matched[0],scan)
     close();reset();search(code);window.scrollTo(0,0)
     tell(matched.length?'נמצאו כמה התאמות. בחרו פריט מהרשימה':'הקוד לא נמצא. חפשו לפי שם או מספר פריט')
@@ -255,8 +256,9 @@ export default function Home(){
     }catch(e){tell(e.message)}finally{wait(false)}
   }
   const term=q.trim().toLowerCase()
+  const equivalent=alternate(term)
   const rows=products.filter(p=>(!tab||[true,!counts.has(p.id),counts.has(p.id),!p.barcode][tab])&&
-    (!term||[p.name,p.id,p.barcode].some(s=>s.toLowerCase().includes(term))))
+    (!term||p.barcode===equivalent||[p.name,p.id,p.barcode].some(s=>s.toLowerCase().includes(term))))
   const choose=()=>file.current.click()
   const percent=Math.floor(counts.size*100/(products.length||1))
   return <main>
@@ -283,7 +285,7 @@ export default function Home(){
     </section>
     <div className="tools">
       <label className="search"><Search size={21}/><input ref={input} type="search" placeholder="חיפוש לפי שם, מספר פריט או ברקוד" value={q}
-       onChange={e=>{search(e.target.value);tell('');more(40)}} onKeyDown={e=>{if(e.key==='Enter')lookup(q.trim(),false)}}/></label>
+       onChange={e=>{search(e.target.value);tell('');more(40)}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();lookup(e.currentTarget.value.trim(),false)}}}/></label>
       <nav>{['הכול','טרם נספרו','נספרו','ללא ברקוד'].map((s,i)=><button key={s} aria-pressed={tab===i} onClick={()=>{filter(i);more(40);tell('')}}>{s}</button>)}</nav>
     </div>
     <section className="list">

@@ -1,5 +1,27 @@
 import {useEffect,useRef,useState} from 'react'
 import {X,Flashlight,ImagePlus,Keyboard,ScanLine} from 'lucide-react'
+import {productCodes} from '../barcode.cjs'
+
+// On dark or slightly blurred labels a high-contrast pass can recover thin bars.
+async function decode(reader,canvas,thresholds){
+  const raw=await reader.detect(canvas)
+  const codes=productCodes(raw)
+  if(codes.length)return codes
+  if(thresholds.length){
+    const ctx=canvas.getContext('2d',{willReadFrequently:true})
+    const pixels=ctx.getImageData(0,0,canvas.width,canvas.height)
+    const data=pixels.data
+    const gray=new Uint8Array(data.length/4)
+    for(let i=0;i<data.length;i+=4)gray[i/4]=(data[i]+2*data[i+1]+data[i+2])>>2
+    for(const threshold of thresholds){
+      for(let i=0;i<data.length;i+=4)data[i]=data[i+1]=data[i+2]=gray[i/4]<threshold?0:255
+      ctx.putImageData(pixels,0,0)
+      const retry=productCodes(await reader.detect(canvas))
+      if(retry.length)return retry
+    }
+  }
+  return []
+}
 
 let engine
 function detector(){
@@ -32,6 +54,7 @@ export default function Scanner({onRead,close,manual}){
         await view.play()
         const reader=await detector()
         const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true})
+        let attemptIndex=0
         async function frame(){
           if(stopped)return
           try{
@@ -39,11 +62,13 @@ export default function Scanner({onRead,close,manual}){
             const scale=Math.min(view.videoWidth/rect.width,view.videoHeight/rect.height)
             const w=box.width*scale,h=box.height*scale
             canvas.width=Math.round(w);canvas.height=Math.round(h)
-            ctx.drawImage(view,(view.videoWidth-w)/2,(view.videoHeight-h)/2,w,h,0,0,canvas.width,canvas.height)
-            const results=await reader.detect(canvas)
+            // Copy whole camera pixels so narrow bars are not blended by resampling.
+            ctx.drawImage(view,Math.round((canvas.width-view.videoWidth)/2),Math.round((canvas.height-view.videoHeight)/2))
+            const threshold=[0,65,0,125,0,85,0,165][attemptIndex++%8]
+            const results=await decode(reader,canvas,threshold?[threshold]:[])
             if(stopped)return
-            if(results.length===1 && results[0].rawValue.trim()){
-              stop();callback.current(results[0].rawValue.trim());return
+            if(results.length===1){
+              stop();callback.current(results[0]);return
             }
             if(results.length>1)hint('מקדו את המסגרת בקוד אחד')
             timer=setTimeout(frame,110)
@@ -64,8 +89,16 @@ export default function Scanner({onRead,close,manual}){
     if(!file)return
     e.target.value=''
     try{
-      const result=await (await detector()).detect(file)
-      if(result.length===1 && result[0].rawValue.trim())onRead(result[0].rawValue.trim())
+      const reader=await detector()
+      const bitmap=await createImageBitmap(file)
+      const canvas=document.createElement('canvas')
+      const scale=Math.min(1,2400/Math.max(bitmap.width,bitmap.height))
+      canvas.width=Math.round(bitmap.width*scale)
+      canvas.height=Math.round(bitmap.height*scale)
+      canvas.getContext('2d',{willReadFrequently:true}).drawImage(bitmap,0,0,canvas.width,canvas.height)
+      bitmap.close()
+      const result=await decode(reader,canvas,[65,125,175])
+      if(result.length===1)onRead(result[0])
       else hint('בחרו תמונה חדה ובה קוד אחד בלבד')
     }catch{hint('לא ניתן לקרוא את התמונה')}
   }

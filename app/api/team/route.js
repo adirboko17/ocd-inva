@@ -3,6 +3,7 @@ import {createHmac,timingSafeEqual} from 'node:crypto'
 import {komaxExcel,mime} from '../../../komax'
 import {NextResponse} from 'next/server'
 import {checkQty} from '../../../inventory'
+import {alternate} from '../../../barcode.cjs'
 
 const secret=process.env.INVA_SERVER_TOKEN
 const code=process.env.INVA_TEAM_CODE
@@ -75,6 +76,12 @@ export async function POST(request){
       const {barcode}=body
       if(typeof id!=='string'||typeof barcode!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(barcode))
         return json({error:'הקוד אינו ברקוד מוצר תקין. נסו לסרוק שוב.'},400)
+      const equivalent=alternate(barcode)
+      if(equivalent){
+        const {data,error}=await db.from('inva_products').select('id').eq('barcode',equivalent).limit(1)
+        if(error)throw error
+        if(data.length)return json({error:'הברקוד כבר משויך למוצר אחר. נסו לסרוק שוב.'},409)
+      }
       const privileged=createClient(process.env.NEXT_PUBLIC_SUPABASE_URL,process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,{
         ...options,global:{...options.global,headers:{...options.global.headers,'x-inva-barcode':sign('authorize-barcode')}}
       })
