@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from 'react'
 import {ScanBarcode,Upload,Download,Search,Plus,Minus,Check,X,ChevronLeft,HardDrive,FileSpreadsheet,PackageOpen} from 'lucide-react'
 import {readCatalog} from '../inventory'
 import {komaxExcel,mime,totalQty} from '../komax'
-import {alternate,productMatches} from '../barcode.cjs'
+import {alternate,productMatches,zeroVariants} from '../barcode.cjs'
 import {catalogFile} from './storage'
 import Scanner from './Scanner'
 import Box from './Box'
@@ -202,10 +202,10 @@ export default function Home(){
     window.addEventListener('storage',sync)
     return ()=>window.removeEventListener('storage',sync)
   },[data?.key])
-  function edit(p,scan=false){
+  function edit(p,scan=false,entered=''){
     camera.current=scan
     const current=versions.current.get(p.id)
-    pick({...p,previous:counts.get(p.id),lastWorker:current?.worker,generation:generation.current,revision:current?.revision??generation.current})
+    pick({...p,entered,previous:counts.get(p.id),lastWorker:current?.worker,generation:generation.current,revision:current?.revision??generation.current})
     selectOperation('add');set('');tell('');show('edit')
   }
   function manual(){
@@ -214,7 +214,7 @@ export default function Home(){
   function lookup(code,scan){
     if(!code)return
     const matched=productMatches(products,code)
-    if(matched.length===1)return edit(matched[0],scan)
+    if(matched.length===1)return edit(matched[0],scan,code)
     close();reset();search(code);window.scrollTo(0,0)
     tell(matched.length?'נמצאו כמה התאמות. בחרו פריט מהרשימה':'הקוד לא נמצא. חפשו לפי שם או מספר פריט')
   }
@@ -256,9 +256,9 @@ export default function Home(){
     }catch(e){tell(e.message)}finally{wait(false)}
   }
   const term=q.trim().toLowerCase()
-  const equivalent=alternate(term)
+  const equivalents=zeroVariants(term)
   const rows=products.filter(p=>(!tab||[true,!counts.has(p.id),counts.has(p.id),!p.barcode][tab])&&
-    (!term||p.barcode===equivalent||[p.name,p.id,p.barcode].some(s=>s.toLowerCase().includes(term))))
+    (!term||equivalents.has(p.barcode)||[p.name,p.id,p.barcode].some(s=>s.toLowerCase().includes(term))))
   const choose=()=>file.current.click()
   const percent=Math.floor(counts.size*100/(products.length||1))
   return <main>
@@ -327,6 +327,8 @@ export default function Home(){
         <button disabled={busy} onClick={returnToItem}>חזרה לפריט</button>
       </>:mode==='edit'?<>
         <small>פריט {item.id} · {itemCode||'ללא ברקוד'}</small><h2>{item.name}</h2>
+        {item.entered&&item.entered!==itemCode&&zeroVariants(item.entered).has(itemCode)&&
+          <small>הקוד <bdi>{item.entered}</bdi> תואם לברקוד לאחר התאמת אפסים מובילים</small>}
         {data.manager&&!itemCode&&<button className="assign" disabled={busy} onClick={scanBarcode}><ScanBarcode/>סריקת ברקוד חדש</button>}
         {repeat?<>
           <div className="prior"><strong>כבר נספרו <bdi>{item.previous}</bdi> יחידות</strong>
