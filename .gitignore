@@ -6,5 +6,6 @@ node_modules/
 .env*
 test-results/
 private/
+supabase/.temp/
 
 public/zxing_reader.wasm

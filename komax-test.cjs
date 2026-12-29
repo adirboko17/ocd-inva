@@ -1,6 +1,7 @@
 const {unzipSync,strFromU8}=require('fflate')
 const assert=require('node:assert/strict')
-const {totalQty,komaxExcel}=require('./komax')
+const {totalQty,komaxExcel,missingExcel}=require('./komax')
+const {missingProducts,findMissing}=require('./missing.cjs')
 
 function checkWorkbook(bytes,expected,headers=true){
   const files=unzipSync(bytes)
@@ -27,6 +28,19 @@ if(require.main===module){
   checkWorkbook(komaxExcel(products,counts),rows)
   checkWorkbook(komaxExcel(products,counts,{all:true,headers:false}),[...rows,['00001',null]],false)
   assert.throws(()=>komaxExcel(products,new Map([['2','0']])))
-  console.log('Recount and two-column Excel tests passed')
+  const reports=missingProducts([
+    {name:'סבון & מים',barcode:'00999',worker:'Dana',qty:'0.1000'},
+    {name:'סבון & מים',barcode:'00999',worker:'Ron',qty:'0.2'},
+    {name:'סבון & מים',barcode:'00999',worker:'Dana',qty:'5'},
+    {name:'=1+1',barcode:'012345678905',worker:'Dana',qty:'0.0000'}
+  ])
+  assert.equal(findMissing(reports,'00999').qty,'5.3')
+  assert.equal(findMissing(reports,'0012345678905').qty,'0')
+  assert.equal(findMissing(reports,'999'),null)
+  assert.equal(reports[0].workers[0].qty,'5.1')
+  const sheet=strFromU8(unzipSync(missingExcel(reports))['xl/worksheets/sheet1.xml'])
+  for(const part of ['A1:C3','שם המוצר','ברקוד','כמות','סבון &amp; מים','<t>00999</t>','<v>5.3</v>','<t>=1+1</t>','<v>0</v>'])assert.ok(sheet.includes(part),part)
+  assert.throws(()=>missingExcel([]))
+  console.log('PASS recount, Komax export, shared missing products and three-column Excel')
 }
 module.exports=checkWorkbook

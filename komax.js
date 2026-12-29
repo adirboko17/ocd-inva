@@ -30,6 +30,15 @@ function komaxRows(products,counts,all=false){
 function komaxExcel(products,counts,{all=false,headers=true}={}){
   const {rows}=komaxRows(products,counts,all)
   if(!rows.some(([,qty])=>qty!==null))throw Error('אין פריטים שנספרו עם ברקוד לייצוא')
+  return workbook(rows,headers?['ברקוד','כמות']:[],[24,16])
+}
+
+function missingExcel(products){
+  if(!products.length)throw Error('אין מוצרים מחוץ לקטלוג לייצוא')
+  return workbook(products.map(p=>[p.name,p.barcode,p.qty]),['שם המוצר','ברקוד','כמות'],[44,26,16])
+}
+
+function workbook(rows,headers,widths){
   const base='http://schemas.openxmlformats.org/'
   const ns=base+'spreadsheetml/2006/main'
   const rel=base+'officeDocument/2006/relationships'
@@ -37,18 +46,24 @@ function komaxExcel(products,counts,{all=false,headers=true}={}){
   const xml=body=>strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+body)
   const link=(type,target)=>xml(`<Relationships xmlns="${base}package/2006/relationships"><Relationship Id="rId1" Type="${rel}/${type}" Target="${target}"/></Relationships>`)
   const text=(ref,value)=>`<c r="${ref}" t="inlineStr"><is><t>${value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')}</t></is></c>`
-  const body=headers?['<row r="1">'+text('A1','ברקוד')+text('B1','כמות')+'</row>']:[]
-  for(const [barcode,qty] of rows){
+  const letters='ABC'
+  const last=letters[widths.length-1]
+  const cols=widths.map((width,i)=>`<col min="${i+1}" max="${i+1}" width="${width}" customWidth="1"/>`).join('')
+  const body=headers.length?['<row r="1">'+headers.map((h,i)=>text(letters[i]+'1',h)).join('')+'</row>']:[]
+  for(const row of rows){
     const i=body.length+1
-    const quantity=qty===null?'':`<c r="B${i}" t="n"><v>${qty}</v></c>`
-    body.push(`<row r="${i}">${text('A'+i,barcode)}${quantity}</row>`)
+    const qty=row.at(-1)
+    if(qty!==null&&!/^\d+(?:\.\d{1,4})?$/.test(qty))throw Error('כמות לא תקינה')
+    const quantity=qty===null?'':`<c r="${last}${i}" t="n"><v>${qty}</v></c>`
+    const cells=row.slice(0,-1).map((v,j)=>text(letters[j]+i,v.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,''))).join('')
+    body.push(`<row r="${i}">${cells}${quantity}</row>`)
   }
   return zipSync({
     '[Content_Types].xml':xml(`<Types xmlns="${base}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${types}sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${types}worksheet+xml"/></Types>`),
     '_rels/.rels':link('officeDocument','xl/workbook.xml'),
     'xl/workbook.xml':xml(`<workbook xmlns="${ns}" xmlns:r="${rel}"><sheets><sheet name="מלאי" sheetId="1" r:id="rId1"/></sheets></workbook>`),
     'xl/_rels/workbook.xml.rels':link('worksheet','worksheets/sheet1.xml'),
-    'xl/worksheets/sheet1.xml':xml(`<worksheet xmlns="${ns}"><dimension ref="A1:B${body.length}"/><cols><col min="1" max="1" width="24" customWidth="1"/><col min="2" max="2" width="16" customWidth="1"/></cols><sheetData>${body.join('')}</sheetData></worksheet>`)
+    'xl/worksheets/sheet1.xml':xml(`<worksheet xmlns="${ns}"><dimension ref="A1:${last}${body.length}"/>${last==='C'?'<sheetViews><sheetView rightToLeft="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" state="frozen"/></sheetView></sheetViews>':''}<cols>${cols}</cols><sheetData>${body.join('')}</sheetData>${last==='C'?'<autoFilter ref="A1:C'+body.length+'"/>':''}</worksheet>`)
   })
 }
-module.exports={mime,totalQty,komaxExcel,komaxRows}
+module.exports={mime,totalQty,komaxExcel,komaxRows,missingExcel}

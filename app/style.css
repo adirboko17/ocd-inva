@@ -75,6 +75,18 @@ dialog:has(.scanner){margin:0;max-width:none;max-height:none;height:100dvh;backg
 .danger,.danger:hover{background:#ab331d;color:white}
 .prior{padding:10px;background:#fff2e9;border-radius:12px;overflow-wrap:anywhere}
 .prior strong{font-size:18px}
+.reportLink{width:100%;justify-content:space-between;padding:0 12px;background:#fff2e9;margin-top:12px}
+.breakdown{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;font-size:14px;font-weight:500}
+.breakdown span,.breakdown b{padding:3px 8px;background:#eeeee8;border-radius:8px}
+.breakdown b{color:#006344;background:#e0f3e9}
+.reports{padding:18px 0 125px;overflow-wrap:anywhere}
+.reports h2{margin:0 0 4px;font-size:21px}
+.reports article,.reports p{margin-top:16px;padding:16px;border:1px solid var(--line);border-radius:14px;background:white}
+.reports .line{gap:10px;margin:0;font-size:16px}
+.reports .line:first-child{font-weight:700;border-bottom:1px solid var(--line);padding-bottom:8px}
+.reports .line+.line{margin-top:10px}
+.reports strong{color:#00704f;flex-shrink:0}
+.sheet .prior{overflow-wrap:anywhere}
 .operations{display:flex;gap:4px;background:#f0f0ec;padding:4px;border-radius:14px;margin:14px 0 10px}
 .operations button{flex:1;font-size:15px}
 .operations [aria-pressed=true]{background:#202322;color:white}

@@ -12,4 +12,6 @@ team-test.cjs
 mobile.cjs
 test.cjs
 database/
+supabase/.temp/
+entries-test.cjs
 

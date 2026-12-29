@@ -1,9 +1,10 @@
 import {createClient} from '@supabase/supabase-js'
 import {createHmac,timingSafeEqual} from 'node:crypto'
-import {komaxExcel,mime} from '../../../komax'
+import {komaxExcel,missingExcel,mime} from '../../../komax'
+import {missingProducts,findMissing} from '../../../missing.cjs'
 import {NextResponse} from 'next/server'
 import {checkQty} from '../../../inventory'
-import {alternate} from '../../../barcode.cjs'
+import {alternate,zeroVariants} from '../../../barcode.cjs'
 
 const secret=process.env.INVA_SERVER_TOKEN
 const code=process.env.INVA_TEAM_CODE
@@ -57,6 +58,11 @@ async function snapshot(db){
   if(error||!data)throw Error('snapshot unavailable')
   return data
 }
+async function review(db){
+  const {data,error}=await db.rpc('inva_review')
+  if(error||!data)throw error||Error('review unavailable')
+  return {...data,missing:missingProducts(data.missing)}
+}
 export async function POST(request){
   if(!secret||!code)return json({error:'חסרה הגדרת צוות בשרת'},503)
   if(request.headers.get('content-type')!=='application/json'||request.headers.get('sec-fetch-site')==='cross-site')return json({},403)
@@ -96,7 +102,15 @@ export async function POST(request){
       const products=await read(db,'inva_products','id,name,barcode')
       return json({worker,manager,products})
     }
+    if(action==='lookupMissing'){
+      if(typeof body.barcode!=='string'||body.barcode.length>64)return json({},400)
+      const state=await review(db)
+      const item=findMissing(state.missing,body.barcode)
+      // Never send manager breakdowns or other missing items to workers.
+      return json({generation:state.generation,product:item?{barcode:item.barcode,name:item.name,qty:item.qty}:null})
+    }
     if(action==='counts'){
+      if(manager&&body.version===2)return json(await review(db))
       if(body.version===2)return json(await snapshot(db))
       // Older clients still expect a plain list including reset revisions.
       const {data,error}=await db.rpc('inva_snapshot')
@@ -112,9 +126,38 @@ export async function POST(request){
       if(!data)return json({error:'הספירה השתנתה. בדקו את הנתונים ואשרו מחדש.'},409)
       return json(await snapshot(db))
     }
-    if(action==='save'){
+    if(action==='save'||action==='missing'){
+      const {generation,requestId,operation}=body
+      if(!Number.isSafeInteger(generation)||generation<0||typeof requestId!=='string'||
+        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(requestId))
+        return json({error:'רעננו את הדף לפני המשך הספירה'},409)
+      if(action==='missing'||qty!==null){try{checkQty(qty)}catch(e){return json({error:e.message},400)}}
+      const args={rid:requestId,round_id:generation,actor_name:worker,units:qty}
+      if(action==='missing'){
+        const {barcode,name}=body
+        if(typeof barcode!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(barcode)||
+           typeof name!=='string'||!name.trim()||name.length>160)return json({error:'בדקו את הברקוד ואת שם הפריט'},400)
+        const state=await review(db)
+        const existing=findMissing(state.missing,barcode)
+        if(state.generation!==generation||(!existing&&body.existing)||
+          (existing&&existing.name!==name.trim()))
+          return json({error:'פרטי המוצר השתנו. סרקו שוב כדי לבדוק את השם והכמות.'},409)
+        const code=existing?.barcode||barcode
+        const {data,error}=await db.rpc('inva_report_missing',{...args,code,variants:[...zeroVariants(code)],title_text:existing?.name||name.trim()})
+        if(error)throw error
+        if(!data)return json({error:'הברקוד כבר קיים או שהסבב התחלף. חפשו שוב את הברקוד.'},409)
+        return json({ok:true})
+      }
       if(typeof id!=='string'||!Number.isSafeInteger(revision)||revision<0)return json({},400)
-      if(qty!==null){try{checkQty(qty)}catch(e){return json({error:e.message},400)}}
+      if(!manager&&(operation!=='add'||qty===null))return json({error:'רק מנהל יכול להחליף או לבטל ספירה'},403)
+      if(qty!==null){
+        if(!['add','replace'].includes(operation))return json({},400)
+        const {data,error}=await db.rpc('inva_contribute',{...args,sku:id,replace_revision:operation==='replace'?revision:null})
+        if(error?.code==='22003')return json({error:'הכמות הכוללת גדולה מדי'},400)
+        if(error)throw error
+        if(!data)return json({error:'הספירה השתנתה. פתחו את הפריט מחדש.'},409)
+        return json(data)
+      }
       const {data,error}=await db.from('inva_counts').update({qty,worker}).eq('id',id).eq('revision',revision).select().maybeSingle()
       if(error)throw error
       if(!data)return json({error:'עובד אחר עדכן את הפריט. סגרו ופתחו אותו מחדש לפני שמירה.'},409)
@@ -122,6 +165,13 @@ export async function POST(request){
     }
     if(action==='export'){
       if(body.format!=='xlsx')return json({error:'רעננו את הדף לקבלת הייצוא החדש'},409)
+      if(body.missing===true){
+        if(!manager)return json({error:'ייצוא מוצרים מחוץ לקטלוג זמין למנהל בלבד'},403)
+        const state=await review(db)
+        if(state.generation!==body.generation)return json({error:'הסבב התחלף. רעננו את הרשימה'},409)
+        if(!state.missing.length)return json({error:'אין מוצרים מחוץ לקטלוג לייצוא'},400)
+        return new Response(missingExcel(state.missing),{headers:{'Content-Type':mime,'Cache-Control':'private, no-store'}})
+      }
       const products=await read(db,'inva_products','id,barcode')
       const {rows}=await snapshot(db)
       const counts=new Map(rows.filter(r=>r.qty!==null).map(r=>[r.id,String(r.qty)]))
@@ -133,6 +183,7 @@ export async function POST(request){
     }
     return json({},400)
   }catch(e){
+    if(e.code==='PGRST202')return json({error:'נדרש עדכון של מסד הנתונים לפני המשך הספירה'},503)
     console.error('INVA request failed',e.code||e.name)
     return json({error:'לא התקבל אישור מהשרת. בדקו את החיבור ורעננו את הספירה.'},503)
   }

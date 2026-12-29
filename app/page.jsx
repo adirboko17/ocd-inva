@@ -20,6 +20,32 @@ function Modal({children,close}){
   return <dialog ref={el} onCancel={e=>{e.preventDefault();close()}}>{children}</dialog>
 }
 const number=n=>n.toLocaleString('he-IL')
+function Breakdown({part,row}){
+  if(!row||row.qty===null)return null
+  if(!part||row.revision!==part.revision)return <small>סה״כ {row.qty} · אין פירוט זמין</small>
+  return <div className="breakdown">
+    {Number(part.base)!==0&&<span>יתרה קודמת <bdi>{part.base}</bdi></span>}
+    {part.workers.map(({worker,qty,correction})=><span key={String(correction)+worker}>
+      {correction?'תיקון מנהל · ':''}<bdi>{worker}</bdi> <bdi>{qty}</bdi>
+    </span>)}
+    <b>סה״כ {row.qty}</b>
+  </div>
+}
+function MissingList({reports,query,download,busy}){
+  const visible=reports.filter(p=>[p.barcode,p.name,...p.workers.map(w=>w.worker)].some(v=>v.toLowerCase().includes(query)))
+  return <section className="reports">
+    <h2>מוצרים שלא קיימים בקטלוג</h2>
+    <small>דיווחי הסבב הנוכחי · אינם נכללים בייצוא לקומאקס</small>
+    <button className="reportLink" onClick={download} disabled={busy||!reports.length}>
+      <FileSpreadsheet size={20}/>הורדת כל המוצרים החסרים ל־Excel ({reports.length})<Download size={17}/>
+    </button>
+    {!visible.length&&<p>{query?'לא נמצאו דיווחים מתאימים':'עדיין אין דיווחים בסבב הזה'}</p>}
+    {visible.map(p=><article key={p.barcode}>
+      <div className="line"><span>{p.name}<br/><bdi dir="ltr">{p.barcode}</bdi></span><strong>סה״כ {p.qty}</strong></div>
+      {p.workers.map(r=><div className="line" key={r.worker}><span>{r.worker}</span><bdi>{r.qty}</bdi></div>)}
+    </article>)}
+  </section>
+}
 function TeamPin(){
   const [pin,setPin]=useState('')
   const [cursor,move]=useState(0)
@@ -60,6 +86,15 @@ export default function Home(){
   const generation=useRef(null)
   const [review,setReview]=useState(null)
   const [barcodeDraft,draft]=useState('')
+  const [missing,setMissing]=useState([]),[parts,setParts]=useState({})
+  const [known,setKnown]=useState(null)
+  const [title,setTitle]=useState('')
+  const request=useRef(null)
+  function requestId(payload){
+    const key=JSON.stringify(payload)
+    if(request.current?.key!==key)request.current={key,id:crypto.randomUUID()}
+    return request.current.id
+  }
   function applyBarcodes(barcodes){
     if(!barcodes||!Object.keys(barcodes).length)return
     setData(current=>{
@@ -69,10 +104,14 @@ export default function Home(){
       return {...current,products:current.products.map(p=>needs(p)?{...p,barcode:barcodes[p.id]}:p)}
     })
   }
-  function merge({rows,generation:round,barcodes}){
+  function merge({rows,generation:round,barcodes,parts,missing}){
     applyBarcodes(barcodes)
     if(generation.current!==null&&round<generation.current)return
+    if(parts)setParts(parts)
+    if(missing)setMissing(missing)
     if(round!==generation.current){
+      if(!missing)setMissing([])
+      if(!parts)setParts({})
       if(generation.current!==null){
         reset();placeNotice()
       }
@@ -105,6 +144,7 @@ export default function Home(){
     }finally{saving.current=false;wait(false)}
   }
   function leave(){
+    setMissing([]);setParts({});request.current=null
     generation.current=null;versions.current.clear();update(new Map());identify('');setData(null);close();reset()
   }
   async function connect(event){
@@ -162,10 +202,14 @@ export default function Home(){
   const qtyInput=useRef()
   const excluded=mode==='export'?products.filter(p=>!p.barcode&&(all||counts.has(p.id))):[]
   const eligible=counts.size-excluded.filter(p=>counts.has(p.id)).length
-  const repeat=item?.previous!==undefined
+  const previous=shared&&item?counts.get(item.id):item?.previous
+  const repeat=previous!==undefined
   let preview
+  if(mode==='missing'&&known&&qty.trim()){
+    try{preview=totalQty(known.qty,qty,'add')}catch{/* Validate on submit. */}
+  }
   if(mode==='edit'&&repeat&&qty.trim()){
-    try{preview=totalQty(item.previous,qty,operation)}catch{/* Validation is shown on save. */}
+    try{preview=totalQty(previous,qty,operation)}catch{/* Validation is shown on save. */}
   }
   const close=()=>{show('');tell('')}
   function reset(){filter(0);search('');more(40)}
@@ -203,6 +247,7 @@ export default function Home(){
     return ()=>window.removeEventListener('storage',sync)
   },[data?.key])
   function edit(p,scan=false,entered=''){
+    request.current=null
     camera.current=scan
     const current=versions.current.get(p.id)
     pick({...p,entered,previous:counts.get(p.id),lastWorker:current?.worker,generation:generation.current,revision:current?.revision??generation.current})
@@ -211,24 +256,72 @@ export default function Home(){
   function manual(){
     close();reset();setTimeout(()=>input.current?.focus(),50)
   }
-  function lookup(code,scan){
-    if(!code)return
+  async function lookup(code,scan,verified=false){
+    if(!code||busy)return
     const matched=productMatches(products,code)
     if(matched.length===1)return edit(matched[0],scan,code)
+    if(shared&&!matched.length&&(scan||verified||/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(code))){
+      camera.current=scan
+      request.current=null
+      draft(code);setTitle('');setKnown(null);set('');tell('')
+      if(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(code))return show('verify')
+      const round=generation.current
+      show('checking');wait(true)
+      try{
+        const result=await team('lookupMissing',{barcode:code})
+        if(round!==generation.current)return
+        if(result.generation!==round){await team('counts').then(merge);return}
+        if(result.product){
+          const p=result.product
+          setKnown(p);setTitle(p.name);draft(p.barcode);show('missing')
+        }else show(verified?'missing':'verify')
+      }catch(e){
+        if(e.status===401){leave();show('login');return}
+        show('');tell(e.message)
+      }finally{wait(false)}
+      return
+    }
     close();reset();search(code);window.scrollTo(0,0)
     tell(matched.length?'נמצאו כמה התאמות. בחרו פריט מהרשימה':'הקוד לא נמצא. חפשו לפי שם או מספר פריט')
+  }
+  function verifyCode(e){
+    e.preventDefault()
+    const code=barcodeDraft.trim()
+    if(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(code))return tell('הזינו ברקוד תקין באורך עד 64 תווים')
+    lookup(code,camera.current,true)
+  }
+  async function report(e){
+    e.preventDefault()
+    if(saving.current)return
+    saving.current=true;wait(true)
+    try{
+      const next=e.nativeEvent.submitter?.name==='next'
+      const payload={barcode:barcodeDraft,name:title.trim(),existing:!!known,qty:totalQty(undefined,qty,'add'),generation:generation.current}
+      await team('missing',{...payload,requestId:requestId(payload)})
+      if(payload.generation!==generation.current)return
+      close();reset()
+      if(next)show('scan')
+      else tell('נוספו '+payload.qty+' יחידות · '+payload.name)
+      if(data.manager)await team('counts').then(merge).catch(()=>{})
+    }catch(e){
+      if(e.status===401){leave();show('login');return}
+      if(e.status===409)await team('counts').then(merge).catch(()=>{})
+      tell(e.message)
+    }finally{saving.current=false;wait(false)}
   }
   async function save(remove=false,next=false){
     if(saving.current)return
     saving.current=true;wait(true)
     try{
-      const value=remove?null:totalQty(item.previous,qty,operation)
+      const value=remove?null:totalQty(previous,qty,operation)
       if(shared){
-        const row=await team('save',{id:item.id,qty:value,revision:item.revision})
+        const payload={id:item.id,qty:remove?null:totalQty(undefined,qty,'add'),operation,revision:item.revision,generation:item.generation}
+        const row=await team('save',{...payload,requestId:requestId(payload)})
         if(generation.current!==item.generation)return
         merge({rows:[row],generation:item.generation});close()
         if(next)show('scan')
         else if(!remove)tell('נשמרו '+row.qty+' יחידות · '+item.name)
+        if(data.manager)await team('counts').then(merge).catch(()=>{})
         return
       }
       const fresh=new Map(JSON.parse(localStorage.getItem(data.key)||'[]'))
@@ -245,13 +338,13 @@ export default function Home(){
       if(e.status===401){leave();show('login')}
     }finally{saving.current=false;wait(false)}
   }
-  async function download(){
+  async function download(outside=false){
     wait(true)
     try{
       const a=document.createElement('a')
-      const blob=shared?await team('export',{all,headers,format:'xlsx'}):new Blob([komaxExcel(products,counts,{all,headers})],{type:mime})
+      const blob=shared?await team('export',{all,headers,format:'xlsx',missing:outside,generation:generation.current}):new Blob([komaxExcel(products,counts,{all,headers})],{type:mime})
       a.href=URL.createObjectURL(blob)
-      a.download='OCD-count-'+Date.now()+'.xlsx'
+      a.download=(outside?'OCD-outside-catalog-':'OCD-count-')+Date.now()+'.xlsx'
       a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);close()
     }catch(e){tell(e.message)}finally{wait(false)}
   }
@@ -282,21 +375,25 @@ export default function Home(){
       {shared&&<small role="status">{worker} · {data.manager?'מנהל · ':''}{syncState}</small>}
       <div className="line"><span><b>{number(counts.size)}</b> מתוך {number(products.length)} פריטים</span><strong>{percent}%</strong></div>
       <progress value={counts.size} max={products.length}/>
+      {data.manager&&<button className="reportLink" onClick={()=>{search('');filter(tab===4?0:4);tell('')}}>
+        {tab===4?'חזרה לספירת מלאי':'מוצרים שלא קיימים בקטלוג · '+missing.length}<ChevronLeft size={18}/>
+      </button>}
     </section>
     <div className="tools">
-      <label className="search"><Search size={21}/><input ref={input} type="search" placeholder="חיפוש לפי שם, מספר פריט או ברקוד" value={q}
-       onChange={e=>{search(e.target.value);tell('');more(40)}} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();lookup(e.currentTarget.value.trim(),false)}}}/></label>
-      <nav>{['הכול','טרם נספרו','נספרו','ללא ברקוד'].map((s,i)=><button key={s} aria-pressed={tab===i} onClick={()=>{filter(i);more(40);tell('')}}>{s}</button>)}</nav>
+      <label className="search"><Search size={21}/><input ref={input} type="search" placeholder={tab===4?'חיפוש לפי ברקוד, מוצר או עובד':'חיפוש לפי שם, מספר פריט או ברקוד'} value={q}
+       onChange={e=>{search(e.target.value);tell('');more(40)}} onKeyDown={e=>{if(e.key==='Enter'&&tab!==4){e.preventDefault();lookup(e.currentTarget.value.trim(),false)}}}/></label>
+      {tab!==4&&<nav>{['הכול','טרם נספרו','נספרו','ללא ברקוד'].map((s,i)=><button key={s} aria-pressed={tab===i} onClick={()=>{filter(i);more(40);tell('')}}>{s}</button>)}</nav>}
     </div>
-    <section className="list">
+    {tab===4&&data.manager?<MissingList reports={missing} query={term} busy={busy} download={()=>download(true)}/>:<section className="list">
+      {shared&&!rows.length&&/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(q.trim())&&<button onClick={()=>lookup(q.trim(),false)}>בדיקת ברקוד ודיווח למנהל</button>}
       {!rows.length&&<center><PackageOpen/><p>אין פריטים להצגה</p><button onClick={reset}>לכל הפריטים</button></center>}
       {rows.slice(0,limit).map(p=><button key={p.id} onClick={()=>edit(p)}>
         <div>{p.name}<small>פריט <bdi>{p.id}</bdi> · {p.barcode?<bdi>{p.barcode}</bdi>:'ללא ברקוד'}</small>
-        {shared&&counts.has(p.id)&&<small>עדכון אחרון על ידי {versions.current.get(p.id)?.worker}</small>}</div>
+        {data.manager?<Breakdown part={parts[p.id]} row={versions.current.get(p.id)}/>:shared&&counts.has(p.id)&&<small>עדכון אחרון על ידי {versions.current.get(p.id)?.worker}</small>}</div>
         {counts.has(p.id)?<strong><Check size={16}/>{counts.get(p.id)}</strong>:<ChevronLeft size={18}/>}
       </button>)}
       {limit<rows.length&&<button onClick={()=>more(limit+40)}>הצגת מוצרים נוספים</button>}
-    </section>
+    </section>}
     <div className="dock"><button className="cta" onClick={()=>{tell('');show('scan')}}><ScanBarcode/>סריקת מוצר</button></div>
     </>}
     {mode&&<Modal close={()=>{if(!busy)assigning?returnToItem():close()}}>
@@ -309,10 +406,33 @@ export default function Home(){
         {numericPin?<TeamPin/>:<label>קוד צוות<input name="pin" type="password" dir="ltr" required autoComplete="current-password"/></label>}
         {msg&&<p role="alert">{msg}</p>}
         <button disabled={busy} className="cta">{busy?'מתחבר…':'כניסה'}</button>
+      </form>:mode==='verify'?<form className="login" onSubmit={verifyCode}>
+        <h2>הברקוד לא נמצא בקטלוג</h2>
+        <p>המספר תואם לברקוד שעל המוצר? אם לא, אפשר לתקן אותו כאן או לסרוק שוב.</p>
+        <label>מספר ברקוד<input required dir="ltr" value={barcodeDraft} onChange={e=>{draft(e.target.value);tell('')}}/></label>
+        {msg&&<p role="alert">{msg}</p>}
+        <button className="cta">אישור ובדיקת הברקוד</button>
+        <button type="button" onClick={()=>{tell('');show('scan')}}><ScanBarcode/>סריקה חוזרת</button>
+        <button type="button" onClick={manual}>חיפוש לפי שם</button>
+      </form>:mode==='checking'?<p role="status">בודק את הברקוד ברשימת הצוות…</p>
+      :mode==='missing'?<form className="login" onSubmit={report}>
+        <h2>{known?known.name:'דיווח על מוצר חסר'}</h2>
+        <div className="prior">מחוץ לקטלוג · <bdi dir="ltr">{barcodeDraft}</bdi>
+          {known&&<div><strong>כבר נספרו <bdi>{known.qty}</bdi> יחידות</strong></div>}
+        </div>
+        <button type="button" disabled={busy} onClick={()=>{tell('');show('verify')}}>תיקון ברקוד</button>
+        {!known&&<label>שם הפריט<input required maxLength={160} value={title} onChange={e=>setTitle(e.target.value)}/></label>}
+        <label>{known?'כמה יחידות להוסיף?':'כמות שספרת'}<input required autoFocus={!!known} dir="ltr" inputMode="decimal" value={qty} onChange={e=>set(e.target.value)}/></label>
+        {known&&preview!==undefined&&<div className="result" role="status">סה״כ לאחר השמירה <bdi dir="ltr">{known.qty} + {qty} = <strong>{preview}</strong></bdi></div>}
+        {!known&&<p>הצוות יוכל לסרוק את הברקוד ולהוסיף כמות. המוצר יישמר בנפרד מהקטלוג.</p>}
+        {msg&&<p role="alert">{msg}</p>}
+        <button className="cta" disabled={busy||!title.trim()||!qty.trim()}>{busy?'שומר…':known?'הוספה לכמות הקיימת':'הוספת מוצר לרשימת המנהל'}</button>
+        {camera.current&&<button type="submit" name="next" disabled={busy||!title.trim()||!qty.trim()}><ScanBarcode/>שמירה וסריקה הבאה</button>}
       </form>:mode==='reset'?<>
         <h2>להתחיל ספירה חדשה?</h2>
         <p>האיפוס יחזיר את כל הפריטים למצב ״טרם נספר״ אצל כל העובדים. מספר הפריטים שנספרו כעת הוא <b>{number(review.size)}</b>.</p>
         <p>רשימת המוצרים וההיסטוריה יישמרו. כדי לשמור עותק באקסל, ייצאו את הספירה לפני האיפוס.</p>
+        {!!missing.length&&<p>גם דיווחי המוצרים החסרים יעברו להיסטוריה ולא יוצגו בסבב הבא.</p>}
         <button className="cta danger" disabled={busy} onClick={resetTeam}>{busy?'מאפס…':'אישור איפוס לכל הצוות'}</button>
         <button disabled={busy} onClick={close}>ביטול</button>
       </>:mode==='barcodeConfirm'?<>
@@ -331,14 +451,14 @@ export default function Home(){
           <small>הקוד <bdi>{item.entered}</bdi> תואם לברקוד לאחר התאמת אפסים מובילים</small>}
         {data.manager&&!itemCode&&<button className="assign" disabled={busy} onClick={scanBarcode}><ScanBarcode/>סריקת ברקוד חדש</button>}
         {repeat?<>
-          <div className="prior"><strong>כבר נספרו <bdi>{item.previous}</bdi> יחידות</strong>
-            {item.lastWorker&&<small>עדכון אחרון על ידי <bdi>{item.lastWorker}</bdi></small>}
+          <div className="prior"><strong>כבר נספרו <bdi>{previous}</bdi> יחידות</strong>
+            {data.manager?<Breakdown part={parts[item.id]} row={versions.current.get(item.id)}/>:shared&&<small>עדכון אחרון על ידי <bdi>{versions.current.get(item.id)?.worker}</bdi></small>}
           </div>
-          <div className="operations" role="group" aria-label="עדכון הכמות">
+          {(!shared||data.manager)&&<div className="operations" role="group" aria-label="עדכון הכמות">
             {['add','replace'].map(op=><button key={op} aria-pressed={operation===op} disabled={busy} onClick={()=>{
               selectOperation(op);tell('');qtyInput.current?.focus();qtyInput.current?.select()
             }}>{op==='add'?'הוספה לקיים':'החלפת הכמות'}</button>)}
-          </div>
+          </div>}
           <small>{operation==='add'?'כמה יחידות להוסיף?':'מה הכמות הכוללת החדשה?'}</small>
         </>:<p>כמה יחידות ספרת?</p>}
         <div className="step" dir="ltr">
@@ -346,10 +466,10 @@ export default function Home(){
         <input ref={qtyInput} autoFocus={!repeat&&!(data.manager&&!itemCode)} inputMode="decimal" aria-label="כמות" placeholder="0" value={qty} onFocus={e=>e.target.select()} onChange={e=>set(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')save()}}/>
         <button aria-label="הוספה" onClick={()=>set(String(Number(qty.replace(',','.'))+1))}><Plus/></button></div>
         {msg&&<p role="alert">{msg}</p>}
-        {repeat&&preview!==undefined&&<div className="result" role="status">סה״כ לאחר השמירה <bdi>{operation==='add'?item.previous+' + '+qty+' = ':''}<strong>{preview}</strong></bdi></div>}
+        {repeat&&preview!==undefined&&<div className="result" role="status">סה״כ לאחר השמירה <bdi dir="ltr">{operation==='add'?previous+' + '+qty+' = ':''}<strong>{preview}</strong></bdi></div>}
         <button className="cta" disabled={busy} onClick={()=>save(false,camera.current)}>{camera.current?<ScanBarcode/>:<Check/>}{busy?'שומר…':camera.current?'שמירה וסריקה הבאה':'שמירת כמות'}</button>
         {camera.current&&<button onClick={()=>save()}>שמירה וסיום</button>}
-        {item.previous!==undefined&&<button onClick={()=>save(true)}>ביטול הספירה לפריט</button>}
+        {item.previous!==undefined&&(!shared||data.manager)&&<button onClick={()=>save(true)}>ביטול הספירה לפריט</button>}
       </>:<>
         <h2>ייצוא לאקסל</h2><p>נספרו {number(counts.size)} פריטים, מתוכם {[...counts.values()].filter(v=>Number(v)===0).length} בכמות אפס.</p>
         <select aria-label="שורות לייצוא" value={+all} onChange={e=>scope(e.target.value==='1')}><option value="0">רק פריטים שנספרו</option><option value="1">כל הרשימה</option></select>
@@ -357,7 +477,7 @@ export default function Home(){
         <p>שתי עמודות בלבד לקומאקס · ברקוד וכמות</p>
         <label className="headers"><input type="checkbox" checked={headers} onChange={e=>includeHeaders(e.target.checked)}/>כולל שורת כותרות</label>
         {!!excluded.length&&<p role="alert">פריטים ללא ברקוד לא ייכללו בקובץ · {excluded.map(p=>p.id).join(', ')}</p>}
-        {msg&&<p role="alert">{msg}</p>}<button className="cta" disabled={busy||!eligible} onClick={download}><Download/>{busy?'מכין קובץ…':'הורדת XLSX'}</button>
+        {msg&&<p role="alert">{msg}</p>}<button className="cta" disabled={busy||!eligible} onClick={()=>download()}><Download/>{busy?'מכין קובץ…':'הורדת XLSX'}</button>
       </>}
       </section>}
     </Modal>}
