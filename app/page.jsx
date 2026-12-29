@@ -1,6 +1,6 @@
 'use client'
 import {useEffect,useRef,useState} from 'react'
-import {ScanBarcode,Upload,Download,Search,Plus,Minus,Check,X,ChevronLeft,HardDrive,FileSpreadsheet,PackageOpen} from 'lucide-react'
+import {ScanBarcode,Upload,Download,Search,Plus,Minus,Check,X,ChevronLeft,HardDrive,FileSpreadsheet,PackageOpen,Pencil} from 'lucide-react'
 import {readCatalog} from '../inventory'
 import {komaxExcel,mime,totalQty} from '../komax'
 import {alternate,productMatches,zeroVariants} from '../barcode.cjs'
@@ -8,6 +8,7 @@ import {catalogFile} from './storage'
 import Scanner from './Scanner'
 import Box from './Box'
 import {shared,team,follow} from './team'
+import {correctedTotal} from '../contributions.cjs'
 
 function Modal({children,close}){
   const el=useRef()
@@ -104,9 +105,14 @@ export default function Home(){
       return {...current,products:current.products.map(p=>needs(p)?{...p,barcode:barcodes[p.id]}:p)}
     })
   }
-  function merge({rows,generation:round,barcodes,parts,missing}){
+  const [mine,setMine]=useState({})
+  function ownQty(id){
+    return Object.hasOwn(mine,id)&&mine[id].revision===versions.current.get(id)?.revision?mine[id].qty:undefined
+  }
+  function merge({rows,generation:round,barcodes,parts,missing,own}){
     applyBarcodes(barcodes)
     if(generation.current!==null&&round<generation.current)return
+    if(own||generation.current!==round)setMine(own||{})
     if(parts)setParts(parts)
     if(missing)setMissing(missing)
     if(round!==generation.current){
@@ -199,17 +205,27 @@ export default function Home(){
   }
   const [headers,includeHeaders]=useState(true)
   const [operation,selectOperation]=useState('add')
+  const [wrong,setWrong]=useState('')
+  const wrongInput=useRef()
   const qtyInput=useRef()
   const excluded=mode==='export'?products.filter(p=>!p.barcode&&(all||counts.has(p.id))):[]
   const eligible=counts.size-excluded.filter(p=>counts.has(p.id)).length
   const previous=shared&&item?counts.get(item.id):item?.previous
   const repeat=previous!==undefined
+  const changing=operation!=='add'
+  const self=operation==='self'
+  const employee=shared&&!data?.manager
+  function newTotal(){
+    if(self)return correctedTotal(previous,item.own,totalQty(undefined,qty,'add'))
+    return totalQty(previous,qty,operation,wrong)
+  }
+  const stale=shared&&mode==='edit'&&changing&&item.revision!==(versions.current.get(item.id)?.revision??generation.current)
   let preview
   if(mode==='missing'&&known&&qty.trim()){
     try{preview=totalQty(known.qty,qty,'add')}catch{/* Validate on submit. */}
   }
   if(mode==='edit'&&repeat&&qty.trim()){
-    try{preview=totalQty(previous,qty,operation)}catch{/* Validation is shown on save. */}
+    try{preview=newTotal()}catch{/* Validation is shown on save. */}
   }
   const close=()=>{show('');tell('')}
   function reset(){filter(0);search('');more(40)}
@@ -246,12 +262,17 @@ export default function Home(){
     window.addEventListener('storage',sync)
     return ()=>window.removeEventListener('storage',sync)
   },[data?.key])
-  function edit(p,scan=false,entered=''){
+  function edit(p,scan=false,entered='',change=false){
     request.current=null
     camera.current=scan
     const current=versions.current.get(p.id)
-    pick({...p,entered,previous:counts.get(p.id),lastWorker:current?.worker,generation:generation.current,revision:current?.revision??generation.current})
-    selectOperation('add');set('');tell('');show('edit')
+    const own=ownQty(p.id)
+    pick({...p,own,entered,previous:counts.get(p.id),lastWorker:current?.worker,generation:generation.current,revision:current?.revision??generation.current})
+    selectOperation(change?(employee?'self':'replace'):'add');setWrong('');set(change?(employee?own:counts.get(p.id)):'');tell('');show('edit')
+  }
+  function switchOperation(op){
+    selectOperation(op);tell('');setWrong('');set(op==='self'?item.own:op==='replace'?previous:'')
+    requestAnimationFrame(()=>{const field=op==='correct'?wrongInput.current:qtyInput.current;field?.focus();field?.select()})
   }
   function manual(){
     close();reset();setTimeout(()=>input.current?.focus(),50)
@@ -310,18 +331,18 @@ export default function Home(){
     }finally{saving.current=false;wait(false)}
   }
   async function save(remove=false,next=false){
-    if(saving.current)return
+    if(saving.current||stale)return
     saving.current=true;wait(true)
     try{
-      const value=remove?null:totalQty(previous,qty,operation)
+      const value=remove?null:newTotal()
       if(shared){
-        const payload={id:item.id,qty:remove?null:totalQty(undefined,qty,'add'),operation,revision:item.revision,generation:item.generation}
+        const payload={id:item.id,qty:remove?null:changing&&!self?value:totalQty(undefined,qty,'add'),operation:self?'self':changing?'replace':'add',revision:item.revision,generation:item.generation}
         const row=await team('save',{...payload,requestId:requestId(payload)})
         if(generation.current!==item.generation)return
         merge({rows:[row],generation:item.generation});close()
         if(next)show('scan')
         else if(!remove)tell('נשמרו '+row.qty+' יחידות · '+item.name)
-        if(data.manager)await team('counts').then(merge).catch(()=>{})
+        await team('counts').then(merge).catch(()=>{})
         return
       }
       const fresh=new Map(JSON.parse(localStorage.getItem(data.key)||'[]'))
@@ -338,13 +359,14 @@ export default function Home(){
       if(e.status===401){leave();show('login')}
     }finally{saving.current=false;wait(false)}
   }
-  async function download(outside=false){
-    wait(true)
+  async function download(kind='catalog'){
+    const outside=kind==='outside',combined=kind==='combined'
+    wait(true);tell('')
     try{
       const a=document.createElement('a')
-      const blob=shared?await team('export',{all,headers,format:'xlsx',missing:outside,generation:generation.current}):new Blob([komaxExcel(products,counts,{all,headers})],{type:mime})
+      const blob=shared?await team('export',{all,headers,format:'xlsx',missing:outside,combined,generation:generation.current}):new Blob([komaxExcel(products,counts,{all,headers})],{type:mime})
       a.href=URL.createObjectURL(blob)
-      a.download=(outside?'OCD-outside-catalog-':'OCD-count-')+Date.now()+'.xlsx'
+      a.download=(outside?'OCD-outside-catalog-':combined?'OCD-combined-':'OCD-count-')+Date.now()+'.xlsx'
       a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);close()
     }catch(e){tell(e.message)}finally{wait(false)}
   }
@@ -357,7 +379,7 @@ export default function Home(){
   return <main>
     <header><img className="brand" src="/ocd-superclean.webp" width="482" height="349" alt="OCD SuperClean"/>
       {data?<div className="actions">{shared?<button onClick={()=>team('logout').then(leave).catch(()=>tell('היציאה נכשלה'))}>יציאה</button>:<button aria-label="החלפת קובץ" onClick={choose} disabled={busy}><Upload size={19}/></button>}
-      <button disabled={!counts.size} onClick={()=>{tell('');scope(false);show('export')}}><Download size={18}/>ייצוא</button></div>:<span>{shared?'ספירה משותפת':<><HardDrive size={16}/>שמירה במכשיר</>}</span>}
+      <button disabled={!counts.size&&!(data.manager&&missing.length)} onClick={()=>{tell('');scope(false);show('export')}}><Download size={18}/>ייצוא</button></div>:<span>{shared?'ספירה משותפת':<><HardDrive size={16}/>שמירה במכשיר</>}</span>}
     </header>
     <input ref={file} type="file" hidden accept=".xls" onChange={e=>{load(e.target.files[0]);e.target.value=''}}/>
     {!mode&&msg&&<aside role="status">{msg}<button onClick={()=>tell('')} aria-label="הסתרה"><X size={17}/></button></aside>}
@@ -384,14 +406,16 @@ export default function Home(){
        onChange={e=>{search(e.target.value);tell('');more(40)}} onKeyDown={e=>{if(e.key==='Enter'&&tab!==4){e.preventDefault();lookup(e.currentTarget.value.trim(),false)}}}/></label>
       {tab!==4&&<nav>{['הכול','טרם נספרו','נספרו','ללא ברקוד'].map((s,i)=><button key={s} aria-pressed={tab===i} onClick={()=>{filter(i);more(40);tell('')}}>{s}</button>)}</nav>}
     </div>
-    {tab===4&&data.manager?<MissingList reports={missing} query={term} busy={busy} download={()=>download(true)}/>:<section className="list">
+    {tab===4&&data.manager?<MissingList reports={missing} query={term} busy={busy} download={()=>download('outside')}/>:<section className="list">
       {shared&&!rows.length&&/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(q.trim())&&<button onClick={()=>lookup(q.trim(),false)}>בדיקת ברקוד ודיווח למנהל</button>}
       {!rows.length&&<center><PackageOpen/><p>אין פריטים להצגה</p><button onClick={reset}>לכל הפריטים</button></center>}
-      {rows.slice(0,limit).map(p=><button key={p.id} onClick={()=>edit(p)}>
+      {rows.slice(0,limit).map(p=><div className="productRow" key={p.id}><button onClick={()=>edit(p)}>
         <div>{p.name}<small>פריט <bdi>{p.id}</bdi> · {p.barcode?<bdi>{p.barcode}</bdi>:'ללא ברקוד'}</small>
         {data.manager?<Breakdown part={parts[p.id]} row={versions.current.get(p.id)}/>:shared&&counts.has(p.id)&&<small>עדכון אחרון על ידי {versions.current.get(p.id)?.worker}</small>}</div>
         {counts.has(p.id)?<strong><Check size={16}/>{counts.get(p.id)}</strong>:<ChevronLeft size={18}/>}
-      </button>)}
+      </button>
+      {counts.has(p.id)&&(!employee||ownQty(p.id)!==undefined)&&<button className="changeCount" aria-label={'שינוי כמות ספירה של '+p.name} onClick={()=>edit(p,false,'',true)}><Pencil size={17}/>שינוי</button>}
+      </div>)}
       {limit<rows.length&&<button onClick={()=>more(limit+40)}>הצגת מוצרים נוספים</button>}
     </section>}
     <div className="dock"><button className="cta" onClick={()=>{tell('');show('scan')}}><ScanBarcode/>סריקת מוצר</button></div>
@@ -402,7 +426,7 @@ export default function Home(){
       <button className="close" aria-label="סגירה" disabled={busy} onClick={assigning?returnToItem:close}><X/></button>
       {mode==='login'?<form className="login" onSubmit={connect}>
         <h2>כניסה לספירה</h2>
-        <label>שם העובד<input name="worker" autoFocus required maxLength={60} autoComplete="name"/></label>
+        <label>שם העובד<input name="worker" autoFocus required maxLength={59} autoComplete="name"/></label>
         {numericPin?<TeamPin/>:<label>קוד צוות<input name="pin" type="password" dir="ltr" required autoComplete="current-password"/></label>}
         {msg&&<p role="alert">{msg}</p>}
         <button disabled={busy} className="cta">{busy?'מתחבר…':'כניסה'}</button>
@@ -454,30 +478,36 @@ export default function Home(){
           <div className="prior"><strong>כבר נספרו <bdi>{previous}</bdi> יחידות</strong>
             {data.manager?<Breakdown part={parts[item.id]} row={versions.current.get(item.id)}/>:shared&&<small>עדכון אחרון על ידי <bdi>{versions.current.get(item.id)?.worker}</bdi></small>}
           </div>
-          {(!shared||data.manager)&&<div className="operations" role="group" aria-label="עדכון הכמות">
-            {['add','replace'].map(op=><button key={op} aria-pressed={operation===op} disabled={busy} onClick={()=>{
-              selectOperation(op);tell('');qtyInput.current?.focus();qtyInput.current?.select()
-            }}>{op==='add'?'הוספה לקיים':'החלפת הכמות'}</button>)}
+          {employee&&item.own!==undefined&&<small>מתוך הסכום הזה ספרת <bdi>{item.own}</bdi> יחידות</small>}
+          {(!employee||item.own!==undefined)&&<div className="operations" role="group" aria-label="עדכון הכמות">
+            <button aria-pressed={!changing} disabled={busy||!changing} onClick={()=>switchOperation('add')}>הוספה לקיים</button>
+            <button aria-pressed={changing} disabled={busy||changing} onClick={()=>switchOperation(employee?'self':'replace')}>{employee?'שינוי הספירה שלי':'שינוי כמות ספירה'}</button>
           </div>}
-          <small>{operation==='add'?'כמה יחידות להוסיף?':'מה הכמות הכוללת החדשה?'}</small>
+          {changing&&!self&&<label className="singleCorrection"><input type="checkbox" disabled={busy} checked={operation==='correct'} onChange={e=>switchOperation(e.target.checked?'correct':'replace')}/>תיקון דיווח בודד מתוך הסכום</label>}
+          {operation==='correct'&&<label className="wrongQty">הכמות שהוזנה בטעות<input ref={wrongInput} inputMode="decimal" value={wrong} onChange={e=>setWrong(e.target.value)} /></label>}
+          <small>{self?'כמה יחידות ספרת בסך הכול בפריט הזה?':operation==='add'?'כמה יחידות להוסיף?':operation==='correct'?'מה הכמות הנכונה בדיווח הזה?':'מה הסכום הנכון לכל העובדים יחד?'}</small>
         </>:<p>כמה יחידות ספרת?</p>}
         <div className="step" dir="ltr">
         <button aria-label="הפחתה" onClick={()=>set(String(Math.max(0,Number(qty.replace(',','.'))-1)))}><Minus/></button>
         <input ref={qtyInput} autoFocus={!repeat&&!(data.manager&&!itemCode)} inputMode="decimal" aria-label="כמות" placeholder="0" value={qty} onFocus={e=>e.target.select()} onChange={e=>set(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')save()}}/>
         <button aria-label="הוספה" onClick={()=>set(String(Number(qty.replace(',','.'))+1))}><Plus/></button></div>
         {msg&&<p role="alert">{msg}</p>}
-        {repeat&&preview!==undefined&&<div className="result" role="status">סה״כ לאחר השמירה <bdi dir="ltr">{operation==='add'?previous+' + '+qty+' = ':''}<strong>{preview}</strong></bdi></div>}
-        <button className="cta" disabled={busy} onClick={()=>save(false,camera.current)}>{camera.current?<ScanBarcode/>:<Check/>}{busy?'שומר…':camera.current?'שמירה וסריקה הבאה':'שמירת כמות'}</button>
-        {camera.current&&<button onClick={()=>save()}>שמירה וסיום</button>}
-        {item.previous!==undefined&&(!shared||data.manager)&&<button onClick={()=>save(true)}>ביטול הספירה לפריט</button>}
+        {stale?<p role="alert">הספירה השתנתה במכשיר אחר. יש לסגור ולפתוח את הפריט מחדש.</p>:repeat&&preview!==undefined&&<div className="result" role="status">סה״כ לאחר השמירה <bdi dir="ltr">{operation==='add'?previous+' + '+qty+' = ':operation==='correct'?previous+' − '+wrong+' + '+qty+' = ':''}<strong>{preview}</strong></bdi></div>}
+        <button className="cta" disabled={busy||stale} onClick={()=>save(false,camera.current)}>{camera.current?<ScanBarcode/>:<Check/>}{busy?'שומר…':camera.current?'שמירה וסריקה הבאה':changing?'שמירת שינוי':'שמירת כמות'}</button>
+        {camera.current&&<button disabled={busy||stale} onClick={()=>save()}>שמירה וסיום</button>}
+        {!changing&&item.previous!==undefined&&(!shared||data.manager)&&<button onClick={()=>save(true)}>ביטול הספירה לפריט</button>}
       </>:<>
-        <h2>ייצוא לאקסל</h2><p>נספרו {number(counts.size)} פריטים, מתוכם {[...counts.values()].filter(v=>Number(v)===0).length} בכמות אפס.</p>
+        <h2>ייצוא לאקסל</h2><p>נספרו {number(counts.size)} פריטים מהקטלוג, מתוכם {[...counts.values()].filter(v=>Number(v)===0).length} בכמות אפס.</p>
         <select aria-label="שורות לייצוא" value={+all} onChange={e=>scope(e.target.value==='1')}><option value="0">רק פריטים שנספרו</option><option value="1">כל הרשימה</option></select>
         {all&&<p>הכמות תישאר ריקה לפריטים שלא נספרו.</p>}
         <p>שתי עמודות בלבד לקומאקס · ברקוד וכמות</p>
         <label className="headers"><input type="checkbox" checked={headers} onChange={e=>includeHeaders(e.target.checked)}/>כולל שורת כותרות</label>
         {!!excluded.length&&<p role="alert">פריטים ללא ברקוד לא ייכללו בקובץ · {excluded.map(p=>p.id).join(', ')}</p>}
-        {msg&&<p role="alert">{msg}</p>}<button className="cta" disabled={busy||!eligible} onClick={()=>download()}><Download/>{busy?'מכין קובץ…':'הורדת XLSX'}</button>
+        {msg&&<p role="alert">{msg}</p>}
+        {data.manager&&<><button className="cta" disabled={busy||(!eligible&&!missing.length)} onClick={()=>download('combined')}><Download/>הורדת קובץ מאוחד</button>
+          <p>כולל את הבחירה מהקטלוג ועוד {number(missing.length)} מוצרים מחוץ לקטלוג</p></>}
+        <button className={data.manager?'assign':'cta'} disabled={busy||!eligible} onClick={()=>download()}><Download/>{data.manager?'הורדת הקטלוג בלבד':'הורדת XLSX'}</button>
+        {busy&&<small role="status">מכין קובץ…</small>}
       </>}
       </section>}
     </Modal>}

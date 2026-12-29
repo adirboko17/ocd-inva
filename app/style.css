@@ -90,6 +90,15 @@ dialog:has(.scanner){margin:0;max-width:none;max-height:none;height:100dvh;backg
 .operations{display:flex;gap:4px;background:#f0f0ec;padding:4px;border-radius:14px;margin:14px 0 10px}
 .operations button{flex:1;font-size:15px}
 .operations [aria-pressed=true]{background:#202322;color:white}
+.operations [aria-pressed=true]:disabled{opacity:1}
+.productRow{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line)}
+.list .productRow button{border:0}
+.productRow button>div{min-width:0}
+.list .changeCount{flex:none;width:auto;gap:5px;padding:0 10px;border-radius:12px;background:#efeee8;font-size:14px}
+.singleCorrection,.wrongQty{display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;margin-bottom:8px}
+.singleCorrection input{accent-color:#202322;width:19px;height:19px}
+.wrongQty input{width:35%;border:1px solid var(--line);border-radius:10px;text-align:center;font-size:20px;padding:8px}
+.sheet .result{flex-wrap:wrap;overflow-wrap:anywhere}
 .result,.headers{display:flex;align-items:center;justify-content:center;gap:9px;margin:0 0 16px}
 .result strong{font-size:20px;color:#00704f}
 .headers input{width:19px;height:19px;accent-color:#222}

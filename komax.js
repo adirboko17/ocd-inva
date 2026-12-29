@@ -2,16 +2,24 @@ const {zipSync,strToU8}=require('fflate')
 const {checkQty}=require('./inventory')
 const mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
-function totalQty(previous,value,operation){
+function scaled(text){
+  const [whole,part='']=checkQty(text).split('.')
+  return BigInt(whole+part.padEnd(4,'0'))
+}
+function formatted(units){
+  const sum=units.toString().padStart(5,'0')
+  return checkQty((sum.slice(0,-4)+'.'+sum.slice(-4)).replace(/\.?0+$/,''))
+}
+function totalQty(previous,value,operation,wrong){
   const qty=checkQty(value.trim().replace(',','.'))
+  if(operation==='correct'){
+    const original=scaled(checkQty(wrong.trim().replace(',','.')))
+    if(previous===undefined||original>scaled(previous))throw Error('הכמות השגויה גדולה מהסכום הנוכחי')
+    return formatted(scaled(previous)-original+scaled(qty))
+  }
   if(previous===undefined||operation==='replace')return qty
   if(operation!=='add')throw Error('בחרו הוספה או החלפה')
-  function scaled(text){
-    const [whole,part='']=checkQty(text).split('.')
-    return BigInt(whole+part.padEnd(4,'0'))
-  }
-  const sum=(scaled(previous)+scaled(qty)).toString().padStart(5,'0')
-  return checkQty((sum.slice(0,-4)+'.'+sum.slice(-4)).replace(/\.?0+$/,''))
+  return formatted(scaled(previous)+scaled(qty))
 }
 
 function komaxRows(products,counts,all=false){
@@ -27,8 +35,21 @@ function komaxRows(products,counts,all=false){
   return {rows,missing}
 }
 
-function komaxExcel(products,counts,{all=false,headers=true}={}){
+function komaxExcel(products,counts,{all=false,headers=true,outside=[]}={}){
   const {rows}=komaxRows(products,counts,all)
+  if(outside.length){
+    // A reported barcode may since have been assigned to a catalog item.
+    const byCode=new Map(rows.map(row=>[row[0],row]))
+    for(const {barcode,qty} of outside){
+      const existing=byCode.get(barcode)
+      if(existing)existing[1]=totalQty(existing[1]??'0',qty,'add')
+      else{
+        const row=[barcode,checkQty(qty)]
+        rows.push(row)
+        byCode.set(barcode,row)
+      }
+    }
+  }
   if(!rows.some(([,qty])=>qty!==null))throw Error('אין פריטים שנספרו עם ברקוד לייצוא')
   return workbook(rows,headers?['ברקוד','כמות']:[],[24,16])
 }

@@ -4,6 +4,7 @@ import {komaxExcel,missingExcel,mime} from '../../../komax'
 import {missingProducts,findMissing} from '../../../missing.cjs'
 import {NextResponse} from 'next/server'
 import {checkQty} from '../../../inventory'
+import {marker,correctedTotal,contributions,personal} from '../../../contributions.cjs'
 import {alternate,zeroVariants} from '../../../barcode.cjs'
 
 const secret=process.env.INVA_SERVER_TOKEN
@@ -25,7 +26,7 @@ async function login(request,{worker,pin},db){
   for(const [key,v] of attempts)if(v.until<now)attempts.delete(key)
   const state=attempts.get(ip)||{until:now+60000,n:0}
   if(state.n>=12)return json({error:'יותר מדי ניסיונות. נסו שוב בעוד דקה'},429)
-  if(typeof worker!=='string'||!worker.trim()||worker.length>60)return json({error:'הזינו שם עובד'},400)
+  if(typeof worker!=='string'||!worker.trim()||worker.length>59||worker.trim().startsWith(marker))return json({error:'הזינו שם עובד תקין עד 59 תווים'},400)
   const value=typeof pin==='string'?pin.trim().toUpperCase():''
   const employee=timingSafeEqual(Buffer.from(sign(value)),Buffer.from(sign(code)))
   let manager=false
@@ -61,7 +62,7 @@ async function snapshot(db){
 async function review(db){
   const {data,error}=await db.rpc('inva_review')
   if(error||!data)throw error||Error('review unavailable')
-  return {...data,missing:missingProducts(data.missing)}
+  return {...data,parts:contributions(data.parts),missing:missingProducts(data.missing)}
 }
 export async function POST(request){
   if(!secret||!code)return json({error:'חסרה הגדרת צוות בשרת'},503)
@@ -111,7 +112,10 @@ export async function POST(request){
     }
     if(action==='counts'){
       if(manager&&body.version===2)return json(await review(db))
-      if(body.version===2)return json(await snapshot(db))
+      if(body.version===2){
+        const {parts,missing,...state}=await review(db)
+        return json({...state,own:personal(parts,worker)})
+      }
       // Older clients still expect a plain list including reset revisions.
       const {data,error}=await db.rpc('inva_snapshot')
       if(error)throw error
@@ -149,6 +153,22 @@ export async function POST(request){
         return json({ok:true})
       }
       if(typeof id!=='string'||!Number.isSafeInteger(revision)||revision<0)return json({},400)
+      if(operation==='self'&&!manager&&qty!==null){
+        if(worker.length>59||worker.startsWith(marker))return json({error:'יש להתחבר מחדש בשם תקין'},403)
+        const state=await review(db)
+        const own=personal(state.parts,worker)
+        if(!Object.hasOwn(own,id))return json({error:'אפשר לשנות רק ספירה שלך'},403)
+        const row=state.rows.find(r=>r.id===id)
+        if(state.generation!==generation||row?.revision!==revision||own[id].revision!==revision)
+          return json({error:'הספירה השתנתה. פתחו את הפריט מחדש.'},409)
+        let units
+        try{units=checkQty(correctedTotal(row.qty,own[id].qty,qty))}
+        catch(e){return json({error:e.message},400)}
+        const {data,error}=await db.rpc('inva_contribute',{...args,actor_name:marker+worker,units,sku:id,replace_revision:revision})
+        if(error)throw error
+        if(!data)return json({error:'הספירה השתנתה. פתחו את הפריט מחדש.'},409)
+        return json(data)
+      }
       if(!manager&&(operation!=='add'||qty===null))return json({error:'רק מנהל יכול להחליף או לבטל ספירה'},403)
       if(qty!==null){
         if(!['add','replace'].includes(operation))return json({},400)
@@ -172,12 +192,16 @@ export async function POST(request){
         if(!state.missing.length)return json({error:'אין מוצרים מחוץ לקטלוג לייצוא'},400)
         return new Response(missingExcel(state.missing),{headers:{'Content-Type':mime,'Cache-Control':'private, no-store'}})
       }
+      const combined=body.combined===true
+      if(combined&&!manager)return json({error:'ייצוא מאוחד זמין למנהל בלבד'},403)
       const products=await read(db,'inva_products','id,barcode')
-      const {rows}=await snapshot(db)
-      const counts=new Map(rows.filter(r=>r.qty!==null).map(r=>[r.id,String(r.qty)]))
-      if(!counts.size)return json({error:'אין ספירות לייצוא'},400)
+      const state=combined?await review(db):await snapshot(db)
+      if(combined&&state.generation!==body.generation)return json({error:'הסבב התחלף. רעננו את הרשימה'},409)
+      const outside=combined?state.missing:[]
+      const counts=new Map(state.rows.filter(r=>r.qty!==null).map(r=>[r.id,String(r.qty)]))
+      if(!counts.size&&!outside.length)return json({error:'אין ספירות לייצוא'},400)
       try{
-        const file=komaxExcel(products,counts,{all:body.all===true,headers:body.headers!==false})
+        const file=komaxExcel(products,counts,{all:body.all===true,headers:body.headers!==false,outside})
         return new Response(file,{headers:{'Content-Type':mime,'Cache-Control':'private, no-store'}})
       }catch(e){return json({error:e.message},400)}
     }
