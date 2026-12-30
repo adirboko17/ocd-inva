@@ -1,6 +1,6 @@
 'use client'
 import {useEffect,useRef,useState} from 'react'
-import {ScanBarcode,Upload,Download,Search,Plus,Minus,Check,X,ChevronLeft,HardDrive,FileSpreadsheet,PackageOpen,Pencil} from 'lucide-react'
+import {ScanBarcode,Upload,Download,Search,Plus,Minus,Check,X,ChevronLeft,HardDrive,FileSpreadsheet,PackageOpen,Pencil,Trash2} from 'lucide-react'
 import {readCatalog} from '../inventory'
 import {komaxExcel,mime,totalQty} from '../komax'
 import {alternate,productMatches,zeroVariants} from '../barcode.cjs'
@@ -32,7 +32,7 @@ function Breakdown({part,row}){
     <b>סה״כ {row.qty}</b>
   </div>
 }
-function MissingList({reports,query,download,busy,manager,edit}){
+function MissingList({reports,query,download,busy,manager,edit,remove}){
   const visible=reports.filter(p=>[p.barcode,p.name,...(p.workers||[]).map(w=>w.worker)].some(v=>v.toLowerCase().includes(query)))
   return <section className="reports">
     <h2>מוצרים שלא קיימים בקטלוג</h2>
@@ -44,7 +44,10 @@ function MissingList({reports,query,download,busy,manager,edit}){
     {visible.map(p=><article key={p.barcode}>
       <div className="line"><span>{p.name}<br/><bdi dir="ltr">{p.barcode}</bdi></span><strong>סה״כ {p.qty}</strong></div>
       {manager?p.workers.map(r=><div className="line" key={String(r.correction)+r.worker}><span>{r.correction?'תיקון מנהל · ':''}{r.worker}</span><bdi dir="ltr">{r.qty}</bdi></div>):<div className="line">הספירה שלי <bdi>{p.own}</bdi></div>}
-      <button className="reportLink" disabled={busy} onClick={()=>edit(p)}><Pencil size={17}/>{manager?'שינוי כמות ספירה':'שינוי הספירה שלי'}</button>
+      <div className="reportActions">
+        <button className="reportLink" disabled={busy} onClick={()=>edit(p)}><Pencil size={17}/>{manager?'שינוי כמות ספירה':'שינוי הספירה שלי'}</button>
+        {manager&&<button className="removeReport" disabled={busy} aria-label={'מחיקת '+p.name} onClick={()=>remove(p)}><Trash2 size={17}/>מחיקה</button>}
+      </div>
     </article>)}
   </section>
 }
@@ -89,6 +92,7 @@ export default function Home(){
   const [review,setReview]=useState(null)
   const [barcodeDraft,draft]=useState('')
   const [missing,setMissing]=useState([]),[parts,setParts]=useState({})
+  const [removal,setRemoval]=useState(null)
   const [known,setKnown]=useState(null)
   const [title,setTitle]=useState('')
   const request=useRef(null)
@@ -207,7 +211,10 @@ export default function Home(){
   const [headers,includeHeaders]=useState(true)
   const [operation,selectOperation]=useState('add')
   const [editingReport,setEditingReport]=useState(false)
-  const reportChanged=mode==='missing'&&editingReport&&known&&missing.some(p=>p.barcode===known.barcode&&p.revision>known.revision)
+  const currentReport=mode==='missing'&&known?missing.find(p=>p.barcode===known.barcode):null
+  const reportChanged=mode==='missing'&&known&&(
+    (known.listed&&!currentReport)||(editingReport&&currentReport?.revision>known.revision))
+  const removalChanged=mode==='deleteMissing'&&!missing.some(p=>p.barcode===removal.barcode&&p.revision===removal.revision)
   const [wrong,setWrong]=useState('')
   const wrongInput=useRef()
   const qtyInput=useRef()
@@ -300,7 +307,7 @@ export default function Home(){
         if(result.generation!==round){await team('counts').then(merge);return}
         if(result.product){
           const p=result.product
-          setKnown(p);setTitle(p.name);draft(p.barcode);show('missing')
+          setKnown({...p,listed:missing.some(row=>row.barcode===p.barcode)});setTitle(p.name);draft(p.barcode);show('missing')
         }else show(verified?'missing':'verify')
       }catch(e){
         if(e.status===401){leave();show('login');return}
@@ -317,9 +324,29 @@ export default function Home(){
     if(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(code))return tell('הזינו ברקוד תקין באורך עד 64 תווים')
     lookup(code,camera.current,true)
   }
+  function confirmRemoval(p){
+    setRemoval({...p,generation:generation.current});tell('');show('deleteMissing')
+  }
+  async function deleteReport(){
+    if(saving.current||removalChanged||!data.manager)return
+    saving.current=true;wait(true);tell('')
+    const {barcode,revision,generation:round,name}=removal
+    try{
+      await team('deleteMissing',{barcode,revision,generation:round,confirm:true})
+      if(generation.current!==round)return
+      setMissing(list=>list.filter(p=>p.barcode!==barcode||p.revision>revision))
+      close();tell('המוצר הוסר מהסבב · '+name)
+    }catch(e){
+      if(e.status===401){leave();show('login');return}
+      tell(e.message)
+    }finally{
+      if(generation.current===round)await team('counts').then(merge).catch(()=>{})
+      saving.current=false;wait(false)
+    }
+  }
   function editReport(p){
     request.current=null;camera.current=false
-    setKnown(p);draft(p.barcode);setTitle(p.name);tell('')
+    setKnown({...p,listed:true});draft(p.barcode);setTitle(p.name);tell('')
     setEditingReport(true);set(employee?p.own:p.qty);show('missing')
   }
   async function report(e){
@@ -329,9 +356,9 @@ export default function Home(){
     try{
       const next=e.nativeEvent.submitter?.name==='next'
       const payload={barcode:barcodeDraft,name:title.trim(),existing:!!known,qty:totalQty(undefined,qty,'add'),generation:generation.current}
+      if(known)payload.revision=known.revision
       if(editingReport){
         payload.operation=employee?'self':'replace'
-        payload.revision=known.revision
       }
       await team(editingReport?'correctMissing':'missing',{...payload,requestId:requestId(payload)})
       if(payload.generation!==generation.current)return
@@ -421,7 +448,7 @@ export default function Home(){
        onChange={e=>{search(e.target.value);tell('');more(40)}} onKeyDown={e=>{if(e.key==='Enter'&&tab!==4){e.preventDefault();lookup(e.currentTarget.value.trim(),false)}}}/></label>
       {tab!==4&&<nav>{['הכול','טרם נספרו','נספרו','ללא ברקוד'].map((s,i)=><button key={s} aria-pressed={tab===i} onClick={()=>{filter(i);more(40);tell('')}}>{s}</button>)}</nav>}
     </div>
-    {tab===4&&shared?<MissingList reports={missing} query={term} busy={busy} manager={data.manager} edit={editReport} download={()=>download('outside')}/>:<section className="list">
+    {tab===4&&shared?<MissingList reports={missing} query={term} busy={busy} manager={data.manager} edit={editReport} remove={confirmRemoval} download={()=>download('outside')}/>:<section className="list">
       {shared&&!rows.length&&/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(q.trim())&&<button onClick={()=>lookup(q.trim(),false)}>בדיקת ברקוד ודיווח למנהל</button>}
       {!rows.length&&<center><PackageOpen/><p>אין פריטים להצגה</p><button onClick={reset}>לכל הפריטים</button></center>}
       {rows.slice(0,limit).map(p=><div className="productRow" key={p.id}><button onClick={()=>edit(p)}>
@@ -474,7 +501,16 @@ export default function Home(){
         {msg&&<p role="alert">{msg}</p>}
         <button className="cta" disabled={busy||reportChanged||!title.trim()||!qty.trim()}>{busy?'שומר…':editingReport?'שמירת שינוי':known?'הוספה לכמות הקיימת':'הוספת מוצר לרשימת המנהל'}</button>
         {camera.current&&<button type="submit" name="next" disabled={busy||reportChanged||!title.trim()||!qty.trim()}><ScanBarcode/>שמירה וסריקה הבאה</button>}
-      </form>:mode==='reset'?<>
+      </form>:mode==='deleteMissing'&&data.manager?<>
+        <h2>למחוק את המוצר מהסבב?</h2>
+        <div className="prior"><strong>{removal.name}</strong>
+          <div>ברקוד <bdi dir="ltr">{removal.barcode}</bdi> · סה״כ {removal.qty} יחידות</div>
+        </div>
+        <p>כל הדיווחים על המוצר יוסרו מרשימות הצוות ומקובצי האקסל הבאים. ההיסטוריה תישמר.</p>
+        {(msg||removalChanged)&&<p role="alert">{msg||'הספירה השתנתה. בדקו את המוצר מחדש לפני המחיקה.'}</p>}
+        <button className="cta danger" disabled={busy||removalChanged} onClick={deleteReport}><Trash2 size={19}/>{busy?'מוחק…':'אישור מחיקה מהסבב'}</button>
+        <button disabled={busy} onClick={close}>ביטול</button>
+      </>:mode==='reset'?<>
         <h2>להתחיל ספירה חדשה?</h2>
         <p>האיפוס יחזיר את כל הפריטים למצב ״טרם נספר״ אצל כל העובדים. מספר הפריטים שנספרו כעת הוא <b>{number(review.size)}</b>.</p>
         <p>רשימת המוצרים וההיסטוריה יישמרו. כדי לשמור עותק באקסל, ייצאו את הספירה לפני האיפוס.</p>

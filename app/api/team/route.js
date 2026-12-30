@@ -121,6 +121,16 @@ export async function POST(request){
       if(error)throw error
       return json(data)
     }
+    if(action==='deleteMissing'){
+      if(manager!==true)return json({error:'רק מנהל יכול למחוק מוצר מחוץ לקטלוג'},403)
+      const {barcode,generation,confirm}=body
+      if(confirm!==true||typeof barcode!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(barcode)||
+        !Number.isSafeInteger(generation)||generation<0||!Number.isSafeInteger(revision)||revision<1)return json({},400)
+      const {data,error}=await db.rpc('inva_archive_missing',{round_id:generation,code:barcode,actor_name:worker,expected_revision:revision})
+      if(error)throw error
+      if(!data)return json({error:'המוצר השתנה או כבר נמחק. בדקו את הרשימה המעודכנת.'},409)
+      return json({ok:true})
+    }
     if(action==='reset'){
       if(manager!==true)return json({error:'רק מנהל יכול לאפס ספירה'},403)
       const {generation,changes,confirm}=body
@@ -165,9 +175,12 @@ export async function POST(request){
           (existing&&existing.name!==name.trim()))
           return json({error:'פרטי המוצר השתנו. סרקו שוב כדי לבדוק את השם והכמות.'},409)
         const code=existing?.barcode||barcode
-        const {data,error}=await db.rpc('inva_report_missing',{...args,code,variants:[...zeroVariants(code)],title_text:existing?.name||name.trim()})
+        const params={...args,code,variants:[...zeroVariants(code)],title_text:existing?.name||name.trim()}
+        const {data,error}=existing
+          ?await db.rpc('inva_append_missing',{...params,seen_revision:Number.isSafeInteger(revision)?revision:existing.revision})
+          :await db.rpc('inva_report_missing',params)
         if(error)throw error
-        if(!data)return json({error:'הברקוד כבר קיים או שהסבב התחלף. חפשו שוב את הברקוד.'},409)
+        if(!data)return json({error:'פרטי הברקוד השתנו או שהסבב התחלף. חפשו שוב את הברקוד.'},409)
         return json({ok:true})
       }
       if(typeof id!=='string'||!Number.isSafeInteger(revision)||revision<0)return json({},400)

@@ -7,9 +7,9 @@ function decimal(n){
 }
 function missingProducts(reports){
   const groups=new Map()
-  for(const {barcode,name,worker,qty,edits=1,correction=false} of reports){
+  for(const {barcode,name,worker,qty,edits=1,revision,correction=false} of reports){
     const group=groups.get(barcode)||{barcode,name,total:0n,revision:0,workers:new Map()}
-    group.revision+=edits
+    group.revision=revision??(group.revision+edits)
     // Keep the same label even if concurrent first reports had different names.
     if(name<group.name)group.name=name
     const [whole,part='']=qty.split('.')
