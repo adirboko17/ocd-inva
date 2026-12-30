@@ -32,18 +32,19 @@ function Breakdown({part,row}){
     <b>סה״כ {row.qty}</b>
   </div>
 }
-function MissingList({reports,query,download,busy}){
-  const visible=reports.filter(p=>[p.barcode,p.name,...p.workers.map(w=>w.worker)].some(v=>v.toLowerCase().includes(query)))
+function MissingList({reports,query,download,busy,manager,edit}){
+  const visible=reports.filter(p=>[p.barcode,p.name,...(p.workers||[]).map(w=>w.worker)].some(v=>v.toLowerCase().includes(query)))
   return <section className="reports">
     <h2>מוצרים שלא קיימים בקטלוג</h2>
-    <small>דיווחי הסבב הנוכחי · אינם נכללים בייצוא לקומאקס</small>
-    <button className="reportLink" onClick={download} disabled={busy||!reports.length}>
+    <small>{manager?'דיווחי הסבב הנוכחי · נכללים בייצוא המאוחד':'מוצרים שספרת בסבב הנוכחי'}</small>
+    {manager&&<button className="reportLink" onClick={download} disabled={busy||!reports.length}>
       <FileSpreadsheet size={20}/>הורדת כל המוצרים החסרים ל־Excel ({reports.length})<Download size={17}/>
-    </button>
+    </button>}
     {!visible.length&&<p>{query?'לא נמצאו דיווחים מתאימים':'עדיין אין דיווחים בסבב הזה'}</p>}
     {visible.map(p=><article key={p.barcode}>
       <div className="line"><span>{p.name}<br/><bdi dir="ltr">{p.barcode}</bdi></span><strong>סה״כ {p.qty}</strong></div>
-      {p.workers.map(r=><div className="line" key={r.worker}><span>{r.worker}</span><bdi>{r.qty}</bdi></div>)}
+      {manager?p.workers.map(r=><div className="line" key={String(r.correction)+r.worker}><span>{r.correction?'תיקון מנהל · ':''}{r.worker}</span><bdi dir="ltr">{r.qty}</bdi></div>):<div className="line">הספירה שלי <bdi>{p.own}</bdi></div>}
+      <button className="reportLink" disabled={busy} onClick={()=>edit(p)}><Pencil size={17}/>{manager?'שינוי כמות ספירה':'שינוי הספירה שלי'}</button>
     </article>)}
   </section>
 }
@@ -109,14 +110,14 @@ export default function Home(){
   function ownQty(id){
     return Object.hasOwn(mine,id)&&mine[id].revision===versions.current.get(id)?.revision?mine[id].qty:undefined
   }
-  function merge({rows,generation:round,barcodes,parts,missing,own}){
+  function merge({rows,generation:round,barcodes,parts,missing,myReports,own}){
     applyBarcodes(barcodes)
     if(generation.current!==null&&round<generation.current)return
     if(own||generation.current!==round)setMine(own||{})
     if(parts)setParts(parts)
-    if(missing)setMissing(missing)
+    if(missing||myReports)setMissing(missing||myReports)
     if(round!==generation.current){
-      if(!missing)setMissing([])
+      if(!missing&&!myReports)setMissing([])
       if(!parts)setParts({})
       if(generation.current!==null){
         reset();placeNotice()
@@ -205,6 +206,8 @@ export default function Home(){
   }
   const [headers,includeHeaders]=useState(true)
   const [operation,selectOperation]=useState('add')
+  const [editingReport,setEditingReport]=useState(false)
+  const reportChanged=mode==='missing'&&editingReport&&known&&missing.some(p=>p.barcode===known.barcode&&p.revision>known.revision)
   const [wrong,setWrong]=useState('')
   const wrongInput=useRef()
   const qtyInput=useRef()
@@ -222,7 +225,10 @@ export default function Home(){
   const stale=shared&&mode==='edit'&&changing&&item.revision!==(versions.current.get(item.id)?.revision??generation.current)
   let preview
   if(mode==='missing'&&known&&qty.trim()){
-    try{preview=totalQty(known.qty,qty,'add')}catch{/* Validate on submit. */}
+    try{
+      const value=totalQty(undefined,qty,'add')
+      preview=!editingReport?totalQty(known.qty,value,'add'):employee?correctedTotal(known.qty,known.own,value):value
+    }catch{/* Validate on submit. */}
   }
   if(mode==='edit'&&repeat&&qty.trim()){
     try{preview=newTotal()}catch{/* Validation is shown on save. */}
@@ -284,7 +290,7 @@ export default function Home(){
     if(shared&&!matched.length&&(scan||verified||/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(code))){
       camera.current=scan
       request.current=null
-      draft(code);setTitle('');setKnown(null);set('');tell('')
+      draft(code);setTitle('');setKnown(null);setEditingReport(false);set('');tell('')
       if(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(code))return show('verify')
       const round=generation.current
       show('checking');wait(true)
@@ -311,19 +317,28 @@ export default function Home(){
     if(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(code))return tell('הזינו ברקוד תקין באורך עד 64 תווים')
     lookup(code,camera.current,true)
   }
+  function editReport(p){
+    request.current=null;camera.current=false
+    setKnown(p);draft(p.barcode);setTitle(p.name);tell('')
+    setEditingReport(true);set(employee?p.own:p.qty);show('missing')
+  }
   async function report(e){
     e.preventDefault()
-    if(saving.current)return
+    if(saving.current||reportChanged)return
     saving.current=true;wait(true)
     try{
       const next=e.nativeEvent.submitter?.name==='next'
       const payload={barcode:barcodeDraft,name:title.trim(),existing:!!known,qty:totalQty(undefined,qty,'add'),generation:generation.current}
-      await team('missing',{...payload,requestId:requestId(payload)})
+      if(editingReport){
+        payload.operation=employee?'self':'replace'
+        payload.revision=known.revision
+      }
+      await team(editingReport?'correctMissing':'missing',{...payload,requestId:requestId(payload)})
       if(payload.generation!==generation.current)return
-      close();reset()
+      close();if(tab!==4)reset()
       if(next)show('scan')
-      else tell('נוספו '+payload.qty+' יחידות · '+payload.name)
-      if(data.manager)await team('counts').then(merge).catch(()=>{})
+      else tell((editingReport?'הכמות תוקנה · ':'נוספו '+payload.qty+' יחידות · ')+payload.name)
+      await team('counts').then(merge).catch(()=>{})
     }catch(e){
       if(e.status===401){leave();show('login');return}
       if(e.status===409)await team('counts').then(merge).catch(()=>{})
@@ -397,16 +412,16 @@ export default function Home(){
       {shared&&<small role="status">{worker} · {data.manager?'מנהל · ':''}{syncState}</small>}
       <div className="line"><span><b>{number(counts.size)}</b> מתוך {number(products.length)} פריטים</span><strong>{percent}%</strong></div>
       <progress value={counts.size} max={products.length}/>
-      {data.manager&&<button className="reportLink" onClick={()=>{search('');filter(tab===4?0:4);tell('')}}>
-        {tab===4?'חזרה לספירת מלאי':'מוצרים שלא קיימים בקטלוג · '+missing.length}<ChevronLeft size={18}/>
+      {shared&&<button className="reportLink" onClick={()=>{search('');filter(tab===4?0:4);tell('')}}>
+        {tab===4?'חזרה לספירת מלאי':(data.manager?'מוצרים שלא קיימים בקטלוג · ':'הספירות שלי מחוץ לקטלוג · ')+missing.length}<ChevronLeft size={18}/>
       </button>}
     </section>
     <div className="tools">
-      <label className="search"><Search size={21}/><input ref={input} type="search" placeholder={tab===4?'חיפוש לפי ברקוד, מוצר או עובד':'חיפוש לפי שם, מספר פריט או ברקוד'} value={q}
+      <label className="search"><Search size={21}/><input ref={input} type="search" placeholder={tab===4?(data.manager?'חיפוש לפי ברקוד, מוצר או עובד':'חיפוש לפי ברקוד או מוצר'):'חיפוש לפי שם, מספר פריט או ברקוד'} value={q}
        onChange={e=>{search(e.target.value);tell('');more(40)}} onKeyDown={e=>{if(e.key==='Enter'&&tab!==4){e.preventDefault();lookup(e.currentTarget.value.trim(),false)}}}/></label>
       {tab!==4&&<nav>{['הכול','טרם נספרו','נספרו','ללא ברקוד'].map((s,i)=><button key={s} aria-pressed={tab===i} onClick={()=>{filter(i);more(40);tell('')}}>{s}</button>)}</nav>}
     </div>
-    {tab===4&&data.manager?<MissingList reports={missing} query={term} busy={busy} download={()=>download('outside')}/>:<section className="list">
+    {tab===4&&shared?<MissingList reports={missing} query={term} busy={busy} manager={data.manager} edit={editReport} download={()=>download('outside')}/>:<section className="list">
       {shared&&!rows.length&&/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(q.trim())&&<button onClick={()=>lookup(q.trim(),false)}>בדיקת ברקוד ודיווח למנהל</button>}
       {!rows.length&&<center><PackageOpen/><p>אין פריטים להצגה</p><button onClick={reset}>לכל הפריטים</button></center>}
       {rows.slice(0,limit).map(p=><div className="productRow" key={p.id}><button onClick={()=>edit(p)}>
@@ -444,14 +459,21 @@ export default function Home(){
         <div className="prior">מחוץ לקטלוג · <bdi dir="ltr">{barcodeDraft}</bdi>
           {known&&<div><strong>כבר נספרו <bdi>{known.qty}</bdi> יחידות</strong></div>}
         </div>
-        <button type="button" disabled={busy} onClick={()=>{tell('');show('verify')}}>תיקון ברקוד</button>
+        {!editingReport&&<button type="button" disabled={busy} onClick={()=>{tell('');show('verify')}}>תיקון ברקוד</button>}
+        {known&&(!employee||known.own!==undefined)&&<>
+          {employee&&<small>הספירה שלי · {known.own} יחידות</small>}
+          <div className="operations">
+            <button type="button" aria-pressed={!editingReport} disabled={busy||!editingReport} onClick={()=>{setEditingReport(false);set('');tell('')}}>הוספה לקיים</button>
+            <button type="button" aria-pressed={editingReport} disabled={busy||editingReport} onClick={()=>{setEditingReport(true);set(employee?known.own:known.qty);tell('')}}>{employee?'שינוי הספירה שלי':'שינוי כמות ספירה'}</button>
+          </div>
+        </>}
         {!known&&<label>שם הפריט<input required maxLength={160} value={title} onChange={e=>setTitle(e.target.value)}/></label>}
-        <label>{known?'כמה יחידות להוסיף?':'כמות שספרת'}<input required autoFocus={!!known} dir="ltr" inputMode="decimal" value={qty} onChange={e=>set(e.target.value)}/></label>
-        {known&&preview!==undefined&&<div className="result" role="status">סה״כ לאחר השמירה <bdi dir="ltr">{known.qty} + {qty} = <strong>{preview}</strong></bdi></div>}
+        <label>{editingReport?(employee?'כמה יחידות ספרת בסך הכול?':'מה הסכום הנכון לכל העובדים יחד?'):known?'כמה יחידות להוסיף?':'כמות שספרת'}<input required autoFocus={!!known} onFocus={e=>e.target.select()} dir="ltr" inputMode="decimal" value={qty} onChange={e=>set(e.target.value)}/></label>
+        {reportChanged?<p role="alert">הספירה השתנתה. פתחו את המוצר מחדש.</p>:known&&preview!==undefined&&<div className="result" role="status">סה״כ לאחר השמירה <bdi dir="ltr">{!editingReport&&known.qty+' + '+qty+' = '}<strong>{preview}</strong></bdi></div>}
         {!known&&<p>הצוות יוכל לסרוק את הברקוד ולהוסיף כמות. המוצר יישמר בנפרד מהקטלוג.</p>}
         {msg&&<p role="alert">{msg}</p>}
-        <button className="cta" disabled={busy||!title.trim()||!qty.trim()}>{busy?'שומר…':known?'הוספה לכמות הקיימת':'הוספת מוצר לרשימת המנהל'}</button>
-        {camera.current&&<button type="submit" name="next" disabled={busy||!title.trim()||!qty.trim()}><ScanBarcode/>שמירה וסריקה הבאה</button>}
+        <button className="cta" disabled={busy||reportChanged||!title.trim()||!qty.trim()}>{busy?'שומר…':editingReport?'שמירת שינוי':known?'הוספה לכמות הקיימת':'הוספת מוצר לרשימת המנהל'}</button>
+        {camera.current&&<button type="submit" name="next" disabled={busy||reportChanged||!title.trim()||!qty.trim()}><ScanBarcode/>שמירה וסריקה הבאה</button>}
       </form>:mode==='reset'?<>
         <h2>להתחיל ספירה חדשה?</h2>
         <p>האיפוס יחזיר את כל הפריטים למצב ״טרם נספר״ אצל כל העובדים. מספר הפריטים שנספרו כעת הוא <b>{number(review.size)}</b>.</p>

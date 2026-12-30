@@ -1,7 +1,7 @@
 import {createClient} from '@supabase/supabase-js'
 import {createHmac,timingSafeEqual} from 'node:crypto'
 import {komaxExcel,missingExcel,mime} from '../../../komax'
-import {missingProducts,findMissing} from '../../../missing.cjs'
+import {missingProducts,findMissing,personalReport} from '../../../missing.cjs'
 import {NextResponse} from 'next/server'
 import {checkQty} from '../../../inventory'
 import {marker,correctedTotal,contributions,personal} from '../../../contributions.cjs'
@@ -108,13 +108,13 @@ export async function POST(request){
       const state=await review(db)
       const item=findMissing(state.missing,body.barcode)
       // Never send manager breakdowns or other missing items to workers.
-      return json({generation:state.generation,product:item?{barcode:item.barcode,name:item.name,qty:item.qty}:null})
+      return json({generation:state.generation,product:item?personalReport(item,worker):null})
     }
     if(action==='counts'){
       if(manager&&body.version===2)return json(await review(db))
       if(body.version===2){
         const {parts,missing,...state}=await review(db)
-        return json({...state,own:personal(parts,worker)})
+        return json({...state,own:personal(parts,worker),myReports:missing.map(p=>personalReport(p,worker)).filter(p=>p.own!==undefined)})
       }
       // Older clients still expect a plain list including reset revisions.
       const {data,error}=await db.rpc('inva_snapshot')
@@ -130,13 +130,31 @@ export async function POST(request){
       if(!data)return json({error:'הספירה השתנתה. בדקו את הנתונים ואשרו מחדש.'},409)
       return json(await snapshot(db))
     }
-    if(action==='save'||action==='missing'){
+    if(action==='save'||action==='missing'||action==='correctMissing'){
       const {generation,requestId,operation}=body
       if(!Number.isSafeInteger(generation)||generation<0||typeof requestId!=='string'||
         !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(requestId))
         return json({error:'רעננו את הדף לפני המשך הספירה'},409)
-      if(action==='missing'||qty!==null){try{checkQty(qty)}catch(e){return json({error:e.message},400)}}
+      if(action!=='save'||qty!==null){try{checkQty(qty)}catch(e){return json({error:e.message},400)}}
       const args={rid:requestId,round_id:generation,actor_name:worker,units:qty}
+      if(action==='correctMissing'){
+        if(operation!==(manager?'replace':'self'))return json({error:'אין הרשאה לתיקון הזה'},403)
+        if(typeof body.barcode!=='string'||!Number.isSafeInteger(revision)||revision<1)return json({},400)
+        const state=await review(db)
+        const item=state.missing.find(p=>p.barcode===body.barcode)
+        if(!item||state.generation!==generation||revision!==item.revision)
+          return json({error:'הספירה השתנתה. פתחו את המוצר מחדש.'},409)
+        if(!manager){
+          const {own}=personalReport(item,worker)
+          if(own===undefined)return json({error:'אפשר לשנות רק ספירה שלך'},403)
+          try{checkQty(correctedTotal(item.qty,own,qty))}catch(e){return json({error:e.message},400)}
+        }
+        const {data,error}=await db.rpc('inva_correct_missing',{...args,code:item.barcode,expected_revision:revision,change_total:manager})
+        if(error?.code==='22003')return json({error:'הכמות גדולה מדי'},400)
+        if(error)throw error
+        if(!data)return json({error:'הספירה השתנתה. פתחו את המוצר מחדש.'},409)
+        return json({ok:true})
+      }
       if(action==='missing'){
         const {barcode,name}=body
         if(typeof barcode!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(barcode)||
